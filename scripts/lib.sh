@@ -28,6 +28,7 @@ need_command() {
 
 declare -a ALLOWED_ACCOUNT_LIST=()
 declare -a SCALE_SET_RECORDS=()
+declare -a VERIFIED_SCALE_SET_RECORDS=()
 
 load_control_repository() {
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
@@ -226,6 +227,38 @@ github_app_installation_id() {
   printf '%s' "${installation_ids[0]}"
 }
 
+github_app_installation_token() {
+  local installation_id=$1 app_jwt
+  app_jwt=$(github_app_jwt)
+  curl -fsSL --request POST \
+    -H 'Accept: application/vnd.github+json' \
+    -H "Authorization: Bearer $app_jwt" \
+    -H "X-GitHub-Api-Version: $GITHUB_API_VERSION" \
+    "https://api.github.com/app/installations/$installation_id/access_tokens" | jq -er .token
+}
+
+installation_has_repository() {
+  local installation_id=$1 target=$2 token page response count
+  token=$(github_app_installation_token "$installation_id")
+  for ((page = 1; ; page++)); do
+    response=$(curl -fsSL \
+      -H 'Accept: application/vnd.github+json' \
+      -H "Authorization: Bearer $token" \
+      -H "X-GitHub-Api-Version: $GITHUB_API_VERSION" \
+      "https://api.github.com/installation/repositories?per_page=100&page=$page")
+    if jq -e --arg target "$target" \
+        '.repositories[] | select((.full_name | ascii_downcase) == ($target | ascii_downcase))' \
+        <<< "$response" >/dev/null; then
+      unset token
+      return 0
+    fi
+    count=$(jq '.repositories | length' <<< "$response")
+    ((count == 100)) || break
+  done
+  unset token
+  return 1
+}
+
 wait_for_ssh() {
   local target=$1
   local attempts=${2:-30}
@@ -288,34 +321,44 @@ import_app_secret() {
        --dry-run=client -o yaml | kubectl apply -f -" < "$GITHUB_APP_PEM"
 }
 
-verify_installation_permission() {
-  local account=$1 scope=$2 required_permission installation
+verify_installation_access() {
+  local account=$1 target=$2 scope=$3 installation_id=$4 required_permission installation
   [[ "$scope" == organization ]] && required_permission=organization_self_hosted_runners || required_permission=administration
   installation=$(github_app_installations | jq -c --arg account "$account" \
-    '.[] | select((.account.login | ascii_downcase) == ($account | ascii_downcase) and .suspended_at == null)')
+    --argjson installation_id "$installation_id" \
+    '.[] | select(.id == $installation_id and (.account.login | ascii_downcase) == ($account | ascii_downcase) and .suspended_at == null)')
   [[ -n "$installation" ]] || die "no active GitHub App installation found for $account"
   [[ $(jq -r --arg permission "$required_permission" '.permissions[$permission] // "none"' <<< "$installation") == write ]] || \
     die "$account requires GitHub App $required_permission permission set to write"
+  if [[ "$scope" == repository ]] && ! installation_has_repository "$installation_id" "$target"; then
+    die "GitHub App installation for $account cannot access $target"
+  fi
+}
+
+preflight_github() {
+  local record account target scope namespace scale_set secret_name values_file installation_id
+  load_app_credentials
+  load_scale_set_records
+  VERIFIED_SCALE_SET_RECORDS=()
+  for record in "${SCALE_SET_RECORDS[@]}"; do
+    IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
+    installation_id=$(github_app_installation_id "$account")
+    verify_installation_access "$account" "$target" "$scope" "$installation_id"
+    VERIFIED_SCALE_SET_RECORDS+=("$record|$installation_id")
+  done
+  log "GitHub App installations and repository access passed"
 }
 
 install_scale_sets() {
   local record account target scope namespace scale_set registered_scale_set secret_name values_file installation_id
   local values_name
-  local -a deploy_records=() desired_releases=()
+  local -a desired_releases=()
   for command in ssh scp curl jq openssl; do need_command "$command"; done
-  load_app_credentials
-  load_scale_set_records
+  [[ "${#VERIFIED_SCALE_SET_RECORDS[@]}" -gt 0 ]] || die "GitHub App preflight was not run"
   wait_for_ssh "$RUNNER_HOST" 10
   ssh "${ssh_options[@]}" "$RUNNER_HOST" 'install -d -m 0700 /root/arc'
 
-  for record in "${SCALE_SET_RECORDS[@]}"; do
-    IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
-    installation_id=$(github_app_installation_id "$account")
-    verify_installation_permission "$account" "$scope"
-    deploy_records+=("$record|$installation_id")
-  done
-
-  for record in "${deploy_records[@]}"; do
+  for record in "${VERIFIED_SCALE_SET_RECORDS[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
     registered_scale_set="$scale_set-$platform"
     import_app_secret "$namespace" "$secret_name" "$installation_id"
@@ -380,7 +423,7 @@ for namespace in "${namespaces[@]}"; do
 done
 REMOTE
 
-  for record in "${deploy_records[@]}"; do
+  for record in "${VERIFIED_SCALE_SET_RECORDS[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
     registered_scale_set="$scale_set-$platform"
     ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- "$registered_scale_set" <<'REMOTE'

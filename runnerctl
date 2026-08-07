@@ -106,6 +106,9 @@ fi
 export TF_VAR_ssh_public_keys
 : "${DEPLOYMENT_ID:?Set DEPLOYMENT_ID from .env.example}"
 export TF_VAR_deployment_id="$DEPLOYMENT_ID"
+if [[ "$action" == setup ]]; then
+  preflight_github
+fi
 
 if [[ "$platform" == proxmox ]]; then
   if [[ "$action" == setup ]]; then
@@ -318,8 +321,13 @@ jq -e '(.planned_values.outputs.nodes.value | type) == "object"' "$plan_json" >/
   die "planned node topology is unavailable"
 topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
   .planned_values.outputs.nodes.value as $planned |
+  ([.resource_changes[]? | select(
+    .type == "proxmox_virtual_environment_vm" and
+    .change.before != null and
+    ((.change.before.network_device[0].bridge // "") != (.change.after.network_device[0].bridge // ""))
+  )] | length) as $bridge_changes |
   (($current[0] // {}) | to_entries | map(select(.value.role == "server") | .key) | sort | .[0]) as $legacy_primary |
-  [($current[0] // {}) | to_entries[] |
+  ([($current[0] // {}) | to_entries[] |
     . as $node |
     select($planned[$node.key] != null and (
       $node.value.role != $planned[$node.key].role or
@@ -328,9 +336,9 @@ topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
       (if ($node.value | has("primary")) then $node.value.primary else $node.key == $legacy_primary end) !=
         ($planned[$node.key].primary // false)
     ))
-  ] | length' "$plan_json")
+  ] | length) + $bridge_changes' "$plan_json")
 [[ "$topology_change_count" -eq 0 ]] || \
-  die "refusing $topology_change_count existing node role, primary, or address change(s)"
+  die "refusing $topology_change_count existing node role, primary, address, or bridge change(s)"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
 if [[ "$STATE_BACKEND" == s3 ]]; then
   remote_state_check=$(mktemp)

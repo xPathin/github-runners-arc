@@ -256,6 +256,7 @@ write_backend_config() {
       printf '%s\n' 'skip_credentials_validation = true' 'skip_region_validation = true' \
         'skip_requesting_account_id = true' 'skip_s3_checksum = true'
     fi
+    [[ "${STATE_S3_REQUIRE_SSE_C:-false}" == true ]] && printf '%s\n' 'encrypt = true'
     printf 'use_path_style = %s\n' "$STATE_S3_USE_PATH_STYLE"
   } > "$output_file"
 }
@@ -277,7 +278,7 @@ probe_state_backend() {
   fi
   [[ "$versioning" == Enabled ]] || die "bucket versioning is unavailable"
 
-  probe_key="${STATE_S3_KEY_PREFIX%/}/.lock-probe-$(tr -d '-' </proc/sys/kernel/random/uuid)"
+  probe_key=".github-runners-arc/lock-probe-$(tr -d '-' </proc/sys/kernel/random/uuid)"
   probe_body=$(mktemp)
   second_output=$(mktemp)
   aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \

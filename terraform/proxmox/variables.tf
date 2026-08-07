@@ -113,6 +113,15 @@ variable "nodes" {
   }
 
   validation {
+    condition = alltrue([
+      for node in values(var.nodes) :
+      length(regexall("^[0-9]+(\\.[0-9]+){3}$", node.internal_ip)) == 1 &&
+      can(cidrhost("${node.internal_ip}/32", 0))
+    ])
+    error_message = "Every node internal_ip must be IPv4."
+  }
+
+  validation {
     condition = (
       length(distinct([for node in values(var.nodes) : node.ansible_host])) == length(var.nodes) &&
       length(distinct([for node in values(var.nodes) : node.internal_ip])) == length(var.nodes)
