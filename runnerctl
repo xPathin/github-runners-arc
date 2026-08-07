@@ -195,11 +195,11 @@ verify_cluster "$inventory_file"
 load_control_repository
 log "dispatching $SMOKE_WORKFLOW in $CONTROL_REPOSITORY"
 smoke_ref=$(gh repo view "$CONTROL_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)
-previous_run_id=$(gh run list --repo "$CONTROL_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
-  --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+correlation_id=$(openssl rand -hex 12)
+run_title="ARC smoke test ($platform) $correlation_id"
 dispatch_error=$(mktemp)
 if ! gh workflow run "$SMOKE_WORKFLOW" --repo "$CONTROL_REPOSITORY" --ref "$smoke_ref" \
-    -f platform="$platform" 2>"$dispatch_error"; then
+    -f platform="$platform" -f correlation_id="$correlation_id" 2>"$dispatch_error"; then
   cat "$dispatch_error" >&2
   rm -f -- "$dispatch_error"
   die "smoke workflow must support platform targeting"
@@ -208,11 +208,12 @@ rm -f -- "$dispatch_error"
 run_id=
 for attempt in $(seq 1 30); do
   run_id=$(gh run list --repo "$CONTROL_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
-    --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-  [[ -n "$run_id" && "$run_id" != "$previous_run_id" ]] && break
+    --event workflow_dispatch --limit 100 --json databaseId,displayTitle | \
+    jq -r --arg title "$run_title" '.[] | select(.displayTitle == $title) | .databaseId')
+  [[ -n "$run_id" ]] && break
   sleep 2
 done
-[[ -n "$run_id" && "$run_id" != "$previous_run_id" ]] || die "dispatched smoke workflow did not appear"
+[[ -n "$run_id" ]] || die "dispatched smoke workflow did not appear"
 gh run watch "$run_id" --repo "$CONTROL_REPOSITORY" --exit-status --interval 3
 
 current_runners=1

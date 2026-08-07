@@ -33,18 +33,21 @@ load_control_repository() {
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh
     CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
-    CONTROL_ACCOUNT=${CONTROL_REPOSITORY%%/*}
   fi
+  [[ "$CONTROL_REPOSITORY" == */* ]] || die "CONTROL_REPOSITORY must be OWNER/REPOSITORY"
+  CONTROL_ACCOUNT=${CONTROL_REPOSITORY%%/*}
 }
 
 load_allowed_accounts() {
-  local raw_entry account normalized
+  local raw_entry account normalized account_csv
   local -a raw_entries=()
   local -A seen=()
 
   load_control_repository
   ALLOWED_ACCOUNT_LIST=()
-  IFS=',' read -r -a raw_entries <<< "${ALLOWED_ACCOUNTS:-},$CONTROL_ACCOUNT"
+  account_csv=${ALLOWED_ACCOUNTS:-}
+  [[ -z "$account_csv" ]] || account_csv+=,
+  IFS=',' read -r -a raw_entries <<< "${account_csv}${CONTROL_ACCOUNT}"
 
   for raw_entry in "${raw_entries[@]}"; do
     account=${raw_entry#"${raw_entry%%[![:space:]]*}"}
@@ -351,23 +354,19 @@ REMOTE
 }
 
 drain_and_remove_scale_sets() {
-  local primary=$1 record account target scope namespace scale_set registered_scale_set secret_name values_file
-  local -a releases=()
-  load_scale_set_records
-  for record in "${SCALE_SET_RECORDS[@]}"; do
-    IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
-    registered_scale_set="$scale_set-$platform"
-    releases+=("$namespace|$scale_set|$registered_scale_set")
-  done
-
+  local primary=$1
   log "draining $platform runner scale sets"
-  ssh "${ssh_options[@]}" "root@$primary" bash -s -- "${releases[@]}" <<'REMOTE'
+  ssh "${ssh_options[@]}" "root@$primary" bash -s <<'REMOTE'
 set -Eeuo pipefail
-for record in "$@"; do
-  IFS='|' read -r namespace release registered_scale_set <<< "$record"
-  kubectl get autoscalingrunnerset.actions.github.com "$registered_scale_set" -n "$namespace" >/dev/null 2>&1 || continue
-  kubectl patch autoscalingrunnerset.actions.github.com "$registered_scale_set" -n "$namespace" \
-    --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
+mapfile -t namespaces < <(kubectl get ns -l app.kubernetes.io/managed-by=github-runners-arc \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+for namespace in "${namespaces[@]}"; do
+  mapfile -t scale_sets < <(kubectl get autoscalingrunnersets.actions.github.com -n "$namespace" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+  for scale_set in "${scale_sets[@]}"; do
+    kubectl patch autoscalingrunnerset.actions.github.com "$scale_set" -n "$namespace" \
+      --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
+  done
 done
 
 for attempt in $(seq 1 360); do
@@ -378,10 +377,11 @@ for attempt in $(seq 1 360); do
 done
 [[ "$current" -eq 0 ]] || { echo 'runner jobs did not drain within 30 minutes' >&2; exit 1; }
 
-for record in "$@"; do
-  IFS='|' read -r namespace release registered_scale_set <<< "$record"
-  helm status "$release" -n "$namespace" >/dev/null 2>&1 || continue
-  helm uninstall "$release" -n "$namespace" --wait --timeout 5m
+for namespace in "${namespaces[@]}"; do
+  mapfile -t releases < <(helm list -n "$namespace" -q)
+  for release in "${releases[@]}"; do
+    helm uninstall "$release" -n "$namespace" --wait --timeout 5m
+  done
 done
 REMOTE
 }

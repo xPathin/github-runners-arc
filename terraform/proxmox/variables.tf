@@ -64,8 +64,8 @@ variable "ssh_allowed_cidrs" {
   type        = list(string)
 
   validation {
-    condition     = length(var.ssh_allowed_cidrs) > 0
-    error_message = "At least one operator CIDR is required."
+    condition     = length(var.ssh_allowed_cidrs) > 0 && alltrue([for cidr in var.ssh_allowed_cidrs : can(cidrnetmask(cidr))])
+    error_message = "At least one IPv4 operator CIDR is required."
   }
 }
 
@@ -74,6 +74,7 @@ variable "nodes" {
   type = map(object({
     vm_id         = number
     role          = string
+    primary       = optional(bool, false)
     ansible_host  = string
     internal_ip   = string
     cloud_init_ip = string
@@ -88,5 +89,17 @@ variable "nodes" {
   validation {
     condition     = alltrue([for node in values(var.nodes) : contains(["server", "agent"], node.role)])
     error_message = "Every node role must be server or agent."
+  }
+
+  validation {
+    condition     = contains([1, 3], length([for node in values(var.nodes) : node if node.role == "server"]))
+    error_message = "The cluster must have 1 or 3 servers."
+  }
+
+  validation {
+    condition = length([for node in values(var.nodes) : node if node.primary]) == 1 && alltrue([
+      for node in values(var.nodes) : !node.primary || node.role == "server"
+    ])
+    error_message = "Exactly one server must be primary."
   }
 }

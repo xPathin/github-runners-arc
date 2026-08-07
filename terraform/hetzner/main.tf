@@ -3,6 +3,7 @@ locals {
     for index in range(var.control_plane_count) :
     "${var.cluster_name}-${index + 1}" => {
       role        = "server"
+      primary     = index == 0
       internal_ip = cidrhost(var.subnet_cidr, 10 + index)
     }
   }
@@ -10,6 +11,7 @@ locals {
     for index in range(var.worker_count) :
     "${var.cluster_name}-worker-${index + 1}" => {
       role        = "agent"
+      primary     = false
       internal_ip = cidrhost(var.subnet_cidr, 50 + index)
     }
   }

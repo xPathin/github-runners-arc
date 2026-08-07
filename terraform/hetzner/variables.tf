@@ -49,12 +49,12 @@ variable "network_zone" {
 }
 
 variable "ssh_allowed_cidrs" {
-  description = "Public CIDRs allowed to SSH to the nodes."
+  description = "Public IPv4 CIDRs allowed to SSH to the nodes."
   type        = list(string)
 
   validation {
-    condition     = length(var.ssh_allowed_cidrs) > 0
-    error_message = "At least one operator CIDR is required."
+    condition     = length(var.ssh_allowed_cidrs) > 0 && alltrue([for cidr in var.ssh_allowed_cidrs : can(cidrnetmask(cidr))])
+    error_message = "At least one IPv4 operator CIDR is required."
   }
 }
 

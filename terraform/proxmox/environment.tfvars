@@ -16,6 +16,7 @@ nodes = {
   github-runners = {
     vm_id         = 102
     role          = "server"
+    primary       = true
     ansible_host  = "10.115.2.3"
     internal_ip   = "10.115.2.3"
     cloud_init_ip = "dhcp"

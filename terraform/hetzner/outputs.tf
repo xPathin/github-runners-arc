@@ -5,6 +5,7 @@ output "nodes" {
       ansible_host      = node.ipv4_address
       internal_ip       = local.nodes[name].internal_ip
       role              = local.nodes[name].role
+      primary           = local.nodes[name].primary
       platform          = "hetzner"
       resource_id       = node.id
       ssh_allowed_cidrs = var.ssh_allowed_cidrs

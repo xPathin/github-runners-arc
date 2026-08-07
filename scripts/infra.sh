@@ -90,10 +90,13 @@ render_inventory() {
     . as $nodes |
     ($nodes | names_for("server")) as $servers |
     ($nodes | names_for("agent")) as $agents |
+    ($nodes | to_entries | map(select(.value.role == "server" and .value.primary)) | map(.key)) as $primaries |
     ($nodes | with_entries(.value = (.value + {
       ansible_user: "root", ansible_python_interpreter: "/usr/bin/python3"
     }))) as $hostvars |
-    if ($servers | length) == 0 then error("at least one K3s server is required") else {
+    if (($servers | length) != 1 and ($servers | length) != 3) then error("K3s requires 1 or 3 servers")
+    elif ($primaries | length) != 1 then error("K3s requires exactly one primary server")
+    else ($primaries[0]) as $primary | {
       all: {
         vars: {
           k3s_version: $k3s_version,
@@ -105,21 +108,19 @@ render_inventory() {
           pod_cidr: $pod_cidr,
           service_cidr: $service_cidr,
           runner_timezone: $runner_timezone,
-          ssh_allowed_cidrs: $nodes[$servers[0]].ssh_allowed_cidrs,
-          k3s_registration_address: $nodes[$servers[0]].internal_ip
+          ssh_allowed_cidrs: $nodes[$primary].ssh_allowed_cidrs,
+          k3s_registration_address: $nodes[$primary].internal_ip
         },
         children: {
           k3s_servers: {hosts: ($hostvars | with_entries(select(.key as $key | $servers | index($key))))},
-          k3s_primary: {hosts: {($servers[0]): $hostvars[$servers[0]]}},
-          k3s_additional_servers: {hosts: ($hostvars | with_entries(select(.key as $key | $servers[1:] | index($key))))},
+          k3s_primary: {hosts: {($primary): $hostvars[$primary]}},
+          k3s_additional_servers: {hosts: ($hostvars | with_entries(select(.key as $key | ($servers - [$primary]) | index($key))))},
           k3s_agents: {hosts: ($hostvars | with_entries(select(.key as $key | $agents | index($key))))}
         }
       }
     } end
   ' "$nodes_file" > "$output_file"
 
-  jq -e '.all.children.k3s_servers.hosts | length == 1 or length == 3' "$output_file" >/dev/null || \
-    die "K3s requires exactly 1 server, or 3 servers for HA"
 }
 
 verify_cluster() {
@@ -301,7 +302,7 @@ validate_repo() {
     "$tofu" -chdir="$repo_root/terraform/$platform" validate
   done
   validation_dir=$(mktemp -d)
-  printf '%s\n' '{"node":{"ansible_host":"127.0.0.1","internal_ip":"10.0.0.10","role":"server","platform":"test","resource_id":"test","ssh_allowed_cidrs":["10.0.0.0/8"]}}' > "$validation_dir/nodes.json"
+  printf '%s\n' '{"node":{"ansible_host":"127.0.0.1","internal_ip":"10.0.0.10","role":"server","primary":true,"platform":"test","resource_id":"test","ssh_allowed_cidrs":["10.0.0.0/8"]}}' > "$validation_dir/nodes.json"
   render_inventory "$validation_dir/nodes.json" "$validation_dir/inventory.json"
   ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" \
     "$ansible_playbook" -i "$validation_dir/inventory.json" "$repo_root/ansible/site.yml" --syntax-check
