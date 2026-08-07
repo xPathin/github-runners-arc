@@ -108,7 +108,9 @@ export TF_VAR_ssh_public_keys
 export TF_VAR_deployment_id="$DEPLOYMENT_ID"
 
 if [[ "$platform" == proxmox ]]; then
-  ensure_proxmox_identity
+  if [[ "$action" == setup ]]; then
+    ensure_proxmox_identity
+  fi
   if [[ -z "${PROXMOX_VE_API_TOKEN:-}" ]]; then
     ensure_proxmox_token
     # shellcheck source=/dev/null
@@ -207,15 +209,20 @@ if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
         "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
       [[ "$import_node" == "$configured_node" && "$import_vm_id" == "$configured_vm_id" ]] || \
         die "adoption target $import_id does not match configured node $node_name"
-      remote_vm_name=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- "$import_node" "$import_vm_id" <<'REMOTE'
+      remote_vm_record=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- "$import_node" "$import_vm_id" <<'REMOTE'
 set -Eeuo pipefail
 pvesh get /cluster/resources --type vm --output-format json | jq -r \
   --arg node "$1" --argjson vm_id "$2" \
-  '.[] | select(.type == "qemu" and .node == $node and .vmid == $vm_id) | .name'
+  '.[] | select(.type == "qemu" and .node == $node and .vmid == $vm_id) | [.name, (.pool // "")] | @tsv'
 REMOTE
       )
+      IFS=$'\t' read -r remote_vm_name remote_vm_pool <<< "$remote_vm_record"
       [[ "$remote_vm_name" == "$node_name" ]] || \
         die "adoption target $import_id is missing or is not named $node_name"
+      if [[ "$remote_vm_pool" != github-runners ]]; then
+        ssh "${ssh_options[@]}" "$PROXMOX_HOST" \
+          pvesh set /pools --poolid github-runners --vms "$import_vm_id" --allow-move 1 >/dev/null
+      fi
       log "adopting existing Proxmox VM $import_id as $node_name"
       "$tofu" -chdir="$work_dir" import -input=false -var-file=environment.tfvars "$address" "$import_id"
     fi

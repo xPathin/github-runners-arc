@@ -34,11 +34,24 @@ bootstrap_tools() {
 }
 
 ensure_proxmox_identity() {
-  ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s <<'REMOTE'
+  local variables_file="$repo_root/terraform/proxmox/environment.tfvars"
+  local node_name image_datastore vm_datastore
+  node_name=$(awk -F'"' '$1 ~ /^proxmox_node_name[[:space:]]*=/ { print $2 }' "$variables_file")
+  image_datastore=$(awk -F'"' '$1 ~ /^image_datastore[[:space:]]*=/ { print $2 }' "$variables_file")
+  vm_datastore=$(awk -F'"' '$1 ~ /^vm_datastore[[:space:]]*=/ { print $2 }' "$variables_file")
+  [[ -n "$node_name" && -n "$image_datastore" && -n "$vm_datastore" ]] || \
+    die "Proxmox node and datastore settings are incomplete"
+
+  ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- \
+    "$node_name" "$image_datastore" "$vm_datastore" <<'REMOTE'
 set -Eeuo pipefail
+node=$1
+image_datastore=$2
+vm_datastore=$3
 user='github-runners-iac@pve'
 role='GithubRunnersIac'
-privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit SDN.Use Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
+pool='github-runners'
+privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Audit Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
 
 if ! pveum user list --output-format json | jq -e --arg user "$user" '.[] | select(.userid == $user)' >/dev/null; then
   pveum user add "$user" --comment 'OpenTofu identity for GitHub runner VMs'
@@ -48,7 +61,32 @@ if pveum role list --output-format json | jq -e --arg role "$role" '.[] | select
 else
   pveum role add "$role" --privs "$privileges"
 fi
-pveum acl modify / --users "$user" --roles "$role" --propagate 1
+if ! pvesh get /pools --output-format json | jq -e --arg pool "$pool" '.[] | select(.poolid == $pool)' >/dev/null; then
+  pvesh create /pools --poolid "$pool" --comment 'GitHub Actions runner VMs'
+fi
+
+mapfile -t unpooled_vms < <(pvesh get /cluster/resources --type vm --output-format json | jq -r \
+  --arg pool "$pool" '.[] | select(
+    .type == "qemu" and .pool != $pool and
+    ((.tags // "") | split(";") | index("github-actions")) and
+    ((.tags // "") | split(";") | index("iac"))
+  ) | .vmid')
+if ((${#unpooled_vms[@]})); then
+  vm_list=$(IFS=,; printf '%s' "${unpooled_vms[*]}")
+  pvesh set /pools --poolid "$pool" --vms "$vm_list" --allow-move 1
+fi
+
+desired_paths=("/pool/$pool" "/nodes/$node" "/storage/$image_datastore" "/storage/$vm_datastore")
+for path in "${desired_paths[@]}"; do
+  pveum acl modify "$path" --users "$user" --roles "$role" --propagate 1
+done
+mapfile -t current_paths < <(pveum acl list --output-format json | jq -r \
+  --arg user "$user" --arg role "$role" '.[] | select(.ugid == $user and .roleid == $role) | .path')
+for path in "${current_paths[@]}"; do
+  keep=false
+  for desired_path in "${desired_paths[@]}"; do [[ "$path" == "$desired_path" ]] && keep=true; done
+  [[ "$keep" == true ]] || pveum acl delete "$path" --users "$user" --roles "$role"
+done
 REMOTE
 }
 

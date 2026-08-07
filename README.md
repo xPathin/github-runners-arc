@@ -104,7 +104,8 @@ Next setup migrates local state and verifies versioning and locking.
 ## Providers
 
 Proxmox settings live in `terraform/proxmox/environment.tfvars`. Key-only root
-SSH must work to the Proxmox host. No inbound application ports are needed.
+SSH must work to the Proxmox host. Setup creates a dedicated `github-runners`
+pool and scopes the API identity to it and the configured datastores.
 
 For Hetzner:
 

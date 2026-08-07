@@ -15,6 +15,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   for_each = var.nodes
 
   node_name           = var.proxmox_node_name
+  pool_id             = "github-runners"
   vm_id               = each.value.vm_id
   name                = each.key
   description         = "Ephemeral GitHub Actions runner node managed by OpenTofu"
