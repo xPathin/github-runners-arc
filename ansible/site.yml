@@ -77,7 +77,12 @@
             state: "{{ 'restarted' if wireguard_profile.changed else 'started' }}"
 
         - name: Verify LAN routing remains direct
-          ansible.builtin.command: ip route get 10.115.1.1
+          ansible.builtin.command:
+            argv:
+              - ip
+              - route
+              - get
+              - "{{ lookup('env', 'PROXMOX_MANAGEMENT_HOST') }}"
           register: lan_route
           changed_when: false
           failed_when: "'dev eth0' not in lan_route.stdout"

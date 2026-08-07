@@ -59,6 +59,18 @@ ipv4_cidr_range() {
   printf '%s %s\n' "$((value & mask))" "$(((value & mask) | (0xffffffff ^ mask)))"
 }
 
+ipv4_network_cidr() {
+  local name=$1 cidr=$2 network prefix
+  read -r network _ < <(ipv4_cidr_range "$name" "$cidr")
+  prefix=${cidr#*/}
+  printf '%d.%d.%d.%d/%d\n' \
+    "$(((network >> 24) & 255))" \
+    "$(((network >> 16) & 255))" \
+    "$(((network >> 8) & 255))" \
+    "$((network & 255))" \
+    "$prefix"
+}
+
 cidr_ranges_overlap() {
   (($1 <= $4 && $3 <= $2))
 }

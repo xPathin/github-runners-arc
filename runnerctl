@@ -6,6 +6,7 @@ environment_file="$repo_root/.env"
   printf 'copy .env.example to .env first\n' >&2
   exit 1
 }
+chmod 0600 "$environment_file"
 set -a
 # shellcheck source=.env
 source "$environment_file"
@@ -65,13 +66,21 @@ esac
 
 if [[ "$action" == setup && "$platform" == proxmox ]]; then
   : "${PROXMOX_WIREGUARD_CONFIG:?Store PROXMOX_WIREGUARD_CONFIG in Bitwarden}"
+  proxmox_node_cidr=$(awk -F'"' \
+    '$1 ~ /^[[:space:]]*cloud_init_ip[[:space:]]*=/ { print $2; exit }' \
+    "$repo_root/terraform/proxmox/environment.tfvars")
+  PROXMOX_LAN_CIDR=$(ipv4_network_cidr "Proxmox cloud_init_ip" "$proxmox_node_cidr")
+  PROXMOX_MANAGEMENT_HOST=${PROXMOX_HOST##*@}
+  [[ "$PROXMOX_MANAGEMENT_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || \
+    die "PROXMOX_HOST must be user@host"
+  export PROXMOX_LAN_CIDR PROXMOX_MANAGEMENT_HOST
   PROXMOX_WIREGUARD_CONFIG_FILE=$(mktemp "${TMPDIR:-/tmp}/proxmox-wireguard.XXXXXX.conf")
   chmod 0600 "$PROXMOX_WIREGUARD_CONFIG_FILE"
-  awk '
+  awk -v lan_cidr="$PROXMOX_LAN_CIDR" '
     /^[[:space:]]*DNS[[:space:]]*=/ { next }
     /^\[Peer\][[:space:]]*$/ {
-      print "PostUp = ip rule add priority 100 to 10.115.0.0/16 lookup main"
-      print "PreDown = ip rule del priority 100 to 10.115.0.0/16 lookup main"
+      print "PostUp = ip rule add priority 100 to " lan_cidr " lookup main"
+      print "PreDown = ip rule del priority 100 to " lan_cidr " lookup main"
     }
     { print }
   ' <<< "$PROXMOX_WIREGUARD_CONFIG" > "$PROXMOX_WIREGUARD_CONFIG_FILE"
