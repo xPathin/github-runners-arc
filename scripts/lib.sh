@@ -37,7 +37,6 @@ load_control_repository() {
     CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
   fi
   [[ "$CONTROL_REPOSITORY" == */* ]] || die "CONTROL_REPOSITORY must be OWNER/REPOSITORY"
-  CONTROL_ACCOUNT=${CONTROL_REPOSITORY%%/*}
 }
 
 load_allowed_accounts() {
@@ -64,13 +63,6 @@ load_allowed_accounts() {
     ALLOWED_ACCOUNT_LIST+=("$account")
   done
 
-  [[ "$CONTROL_ACCOUNT" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && \
-    [[ "$CONTROL_ACCOUNT" != *- ]] || die "invalid control repository owner: $CONTROL_ACCOUNT"
-  normalized=${CONTROL_ACCOUNT,,}
-  if [[ -z "${seen[$normalized]:-}" ]]; then
-    ALLOWED_ACCOUNT_LIST+=("$CONTROL_ACCOUNT")
-  fi
-
   [[ "${#ALLOWED_ACCOUNT_LIST[@]}" -gt 0 ]] || die "ALLOWED_ACCOUNTS must contain at least one account"
 }
 
@@ -90,8 +82,6 @@ canonical_allowed_account() {
 
 load_scale_set_records() {
   local values_file profile github_url target account normalized scale_set secret_name scope runner_group
-  local allowed_account
-  local -A configured_accounts=()
   local -A configured_targets=()
 
   load_allowed_accounts
@@ -135,15 +125,9 @@ load_scale_set_records() {
     normalized=${target,,}
     [[ -z "${configured_targets[$normalized]:-}" ]] || die "multiple scale-set files target $target"
     configured_targets[$normalized]=1
-    configured_accounts[${account,,}]=1
     SCALE_SET_RECORDS+=("$account|$target|$scope|arc-$profile|$scale_set|$secret_name|$values_file")
   done < <(find "$repo_root/config" -maxdepth 1 -type f -name 'values-*.yaml' -print | sort)
 
-  for allowed_account in "${ALLOWED_ACCOUNT_LIST[@]}"; do
-    normalized=${allowed_account,,}
-    [[ -n "${configured_accounts[$normalized]:-}" ]] || \
-      die "ALLOWED_ACCOUNTS includes $allowed_account but no config/values-*.yaml file targets it"
-  done
 }
 
 load_app_credentials() {

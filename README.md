@@ -36,12 +36,12 @@ Create `Ensombl Runners` with webhooks disabled and these write permissions:
 - Repository: Administration
 - Organization: Self-hosted runners
 
-Allow installation by any account. Install it on `CargoClaimSolutions`,
-`ensombl`, and the owner of this repository. For the repository owner, grant
-access only to this repository.
+Allow installation by any account. Install it on every account listed in
+`ALLOWED_ACCOUNTS`. For personal accounts, grant access only to repositories
+that need runners.
 
-`.env` contains the App ID and additional account allowlist. The current
-repository owner is allowed automatically. Installation IDs are discovered.
+`.env` contains the App ID and account allowlist. Installation IDs are
+discovered.
 
 ## Secrets
 
