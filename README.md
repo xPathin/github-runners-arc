@@ -146,5 +146,6 @@ current repository        arc-control-runners
 ./runnerctl access uninstall CargoClaimSolutions --confirm-uninstall
 ```
 
-Runners are privileged Docker-in-Docker pods. Do not expose them to public
-repositories or give runner jobs production credentials.
+Organization runners are private-repository-only. The control runner deliberately
+serves this public repository's manual smoke workflow; do not add pull-request
+triggers or run untrusted code on it.
