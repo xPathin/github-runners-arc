@@ -93,7 +93,8 @@ render_inventory() {
     --arg arc_chart_version "$ARC_CHART_VERSION" \
     --arg pod_cidr "$POD_CIDR" \
     --arg service_cidr "$SERVICE_CIDR" \
-    --arg runner_timezone "$TIMEZONE" '
+    --arg runner_timezone "$TIMEZONE" \
+    --argjson operator_ssh_public_keys "$(awk 'NF && $1 !~ /^#/' "$repo_root/config/authorized_keys" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
     def names_for($role):
       to_entries | map(select(.value.role == $role)) | map(.key) | sort;
     . as $nodes |
@@ -117,6 +118,7 @@ render_inventory() {
           pod_cidr: $pod_cidr,
           service_cidr: $service_cidr,
           runner_timezone: $runner_timezone,
+          operator_ssh_public_keys: $operator_ssh_public_keys,
           ssh_allowed_cidrs: $nodes[$primary].ssh_allowed_cidrs,
           k3s_registration_address: $nodes[$primary].internal_ip
         },
@@ -179,8 +181,8 @@ REMOTE
   load_allowed_accounts
   for account in "${ALLOWED_ACCOUNT_LIST[@]}"; do
     [[ $(gh api "/users/$account" --jq .type) == Organization ]] || continue
-    public_allowed=$(gh api "/orgs/$account/actions/runner-groups" \
-      --jq ".runner_groups[] | select(.name == \"$RUNNER_GROUP\") | .allows_public_repositories")
+    public_allowed=$(gh api --paginate --slurp "/orgs/$account/actions/runner-groups?per_page=100" \
+      --jq ".[].runner_groups[] | select(.name == \"$RUNNER_GROUP\") | .allows_public_repositories")
     [[ "$public_allowed" == false ]] || die "$account/$RUNNER_GROUP allows public repositories"
   done
   log "nodes, ARC listeners, and GitHub policies passed"
@@ -193,6 +195,7 @@ state_aws_args() {
 
 require_remote_state_config() {
   [[ "$STATE_BACKEND" == s3 ]] || die "set STATE_BACKEND=s3 in .env"
+  : "${DEPLOYMENT_ID:?DEPLOYMENT_ID is required}"
   : "${STATE_S3_BUCKET:?STATE_S3_BUCKET is required}"
   : "${STATE_S3_REGION:?STATE_S3_REGION is required}"
   : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID must be injected at runtime}"
@@ -256,6 +259,39 @@ probe_state_backend() {
   log "remote state versioning and atomic locking passed"
 }
 
+verify_state_identity() {
+  local allow_create=$1
+  local identity_key="${STATE_S3_KEY_PREFIX%/}/identity.json"
+  local identity_file
+  identity_file=$(mktemp)
+
+  if aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
+      --key "$identity_key" "$identity_file" >/dev/null 2>&1; then
+    if ! jq -e --arg deployment_id "$DEPLOYMENT_ID" \
+        '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
+      rm -f -- "$identity_file"
+      die "remote state identity does not match DEPLOYMENT_ID"
+    fi
+  elif [[ "$allow_create" == true ]]; then
+    jq -n --arg deployment_id "$DEPLOYMENT_ID" \
+      '{version: 1, deployment_id: $deployment_id}' > "$identity_file"
+    if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
+        --key "$identity_key" --body "$identity_file" --if-none-match '*' >/dev/null 2>&1; then
+      aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
+        --key "$identity_key" "$identity_file" >/dev/null
+      if ! jq -e --arg deployment_id "$DEPLOYMENT_ID" \
+          '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
+        rm -f -- "$identity_file"
+        die "remote state identity does not match DEPLOYMENT_ID"
+      fi
+    fi
+  else
+    rm -f -- "$identity_file"
+    die "remote state identity is missing; bootstrap it from existing local state"
+  fi
+  rm -f -- "$identity_file"
+}
+
 migrate_state() {
   local platform=$1
   local tofu="$repo_root/.tools/bin/tofu"
@@ -266,7 +302,6 @@ migrate_state() {
   local backend_config="$state_dir/backend.candidate.hcl"
   local remote_state remote_error remote_serial remote_resources local_lineage remote_lineage local_serial
 
-  probe_state_backend
   [[ -s "$state_file" ]] || die "local state does not exist: $state_file"
   mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
   export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
@@ -315,6 +350,7 @@ validate_repo() {
   local ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
+  ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
   "$tofu" fmt -check -recursive "$repo_root/terraform"
   for platform in proxmox hetzner; do
     "$tofu" -chdir="$repo_root/terraform/$platform" init -backend=false -input=false >/dev/null

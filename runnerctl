@@ -66,7 +66,7 @@ case "$operation" in
   *) usage ;;
 esac
 
-for command in cmp curl gh jq nc openssl rg scp ssh ssh-add; do need_command "$command"; done
+for command in cmp curl gh jq nc openssl rg scp ssh ssh-add ssh-keygen; do need_command "$command"; done
 bootstrap_tools
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
@@ -85,11 +85,25 @@ umask 077
 install -d -m 0700 "$repo_root/.state" "$state_dir"
 mkdir -p "$repo_root/.tools/tofu-plugin-cache"
 export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
+known_hosts_file="$repo_root/.state/known_hosts"
+touch "$known_hosts_file"
+chmod 0600 "$known_hosts_file"
+ssh_options+=(-o "UserKnownHostsFile=$known_hosts_file")
 
-primary_key=$(ssh-add -L 2>/dev/null | awk -v wanted="$VM_SSH_KEY_COMMENT" '$0 ~ (" " wanted "$")' || true)
-key_count=$(printf '%s\n' "$primary_key" | awk 'NF { count++ } END { print count + 0 }')
-[[ "$key_count" -eq 1 ]] || die "expected exactly one SSH agent key ending in '$VM_SSH_KEY_COMMENT'; found $key_count"
-export TF_VAR_ssh_public_key="$primary_key"
+ssh_keys_file="$repo_root/config/authorized_keys"
+ssh-keygen -l -f "$ssh_keys_file" >/dev/null
+TF_VAR_ssh_public_keys=$(awk 'NF && $1 !~ /^#/' "$ssh_keys_file" | \
+  jq -Rsc 'split("\n") | map(select(length > 0))')
+[[ $(jq 'length' <<< "$TF_VAR_ssh_public_keys") -gt 0 ]] || die "config/authorized_keys is empty"
+loaded_key_material=$(ssh-add -L 2>/dev/null | awk '{ print $1 " " $2 }' || true)
+matching_key=false
+while read -r key_type key_body _; do
+  grep -Fqx "$key_type $key_body" <<< "$loaded_key_material" && matching_key=true
+done < <(awk 'NF && $1 !~ /^#/' "$ssh_keys_file")
+[[ "$matching_key" == true ]] || die "SSH agent has no private key matching config/authorized_keys"
+export TF_VAR_ssh_public_keys
+: "${DEPLOYMENT_ID:?Set DEPLOYMENT_ID from .env.example}"
+export TF_VAR_deployment_id="$DEPLOYMENT_ID"
 
 if [[ "$platform" == proxmox ]]; then
   ensure_proxmox_identity
@@ -129,10 +143,14 @@ case "$STATE_BACKEND" in
     if [[ -f "$backend_file" ]] && ! cmp -s "$backend_file" "$backend_candidate"; then
       die "remote state location changed; migrate state explicitly before continuing"
     fi
+    probe_state_backend
+    allow_identity_create=false
+    if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
+      allow_identity_create=true
+    fi
+    verify_state_identity "$allow_identity_create"
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
       migrate_state "$platform"
-    else
-      probe_state_backend
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
     backend_args+=("-backend-config=$backend_candidate")
@@ -143,19 +161,28 @@ esac
 "$tofu" -chdir="$work_dir" init -input=false "${backend_args[@]}"
 if [[ "$STATE_BACKEND" == s3 ]]; then
   remote_state_check=$(mktemp)
-  if ! "$tofu" -chdir="$work_dir" state pull > "$remote_state_check"; then
-    rm -f -- "$remote_state_check"
-    die "remote state is missing or unreadable; verify the shared S3 configuration"
+  remote_state_error=$(mktemp)
+  remote_state_exists=true
+  if ! "$tofu" -chdir="$work_dir" state pull > "$remote_state_check" 2> "$remote_state_error"; then
+    if rg -q 'No state file was found' "$remote_state_error"; then
+      remote_state_exists=false
+    else
+      cat "$remote_state_error" >&2
+      rm -f -- "$remote_state_check" "$remote_state_error"
+      die "remote state is unreadable"
+    fi
   fi
-  if ! jq -e --arg platform "$platform" '
+  if [[ "$remote_state_exists" == true ]] && ! jq -e \
+      --arg platform "$platform" --arg deployment_id "$DEPLOYMENT_ID" '
       .lineage != null and
+      .outputs.deployment_id.value == $deployment_id and
       (.outputs.nodes.value | type) == "object" and
       ([.outputs.nodes.value[]?.platform] | all(. == $platform))
     ' "$remote_state_check" >/dev/null; then
-    rm -f -- "$remote_state_check"
+    rm -f -- "$remote_state_check" "$remote_state_error"
     die "remote state does not belong to the $platform runner platform"
   fi
-  rm -f -- "$remote_state_check"
+  rm -f -- "$remote_state_check" "$remote_state_error"
   mv "$backend_candidate" "$backend_file"
 fi
 if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
@@ -199,7 +226,8 @@ if [[ "$action" == destroy ]]; then
     render_inventory "$nodes_file" "$inventory_file"
     primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
     if ssh "${ssh_options[@]}" "root@$primary_host" \
-        'command -v kubectl >/dev/null && timeout 15 kubectl get --raw=/readyz >/dev/null' 2>/dev/null; then
+        'command -v kubectl >/dev/null && command -v helm >/dev/null && timeout 15 kubectl get --raw=/readyz >/dev/null' \
+        2>/dev/null; then
       drain_and_remove_scale_sets "$primary_host"
     else
       log "cluster is unavailable; skipping runner drain during confirmed destroy"
@@ -207,6 +235,11 @@ if [[ "$action" == destroy ]]; then
   fi
   "$tofu" -chdir="$work_dir" plan -destroy -input=false -var-file=environment.tfvars -out="$plan_file"
   "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
+  if [[ -s "$nodes_file" ]]; then
+    while IFS= read -r address; do
+      ssh-keygen -f "$known_hosts_file" -R "$address" >/dev/null 2>&1 || true
+    done < <(jq -r '.[].ansible_host' "$nodes_file")
+  fi
   log "$platform runner platform destroyed"
   exit 0
 fi

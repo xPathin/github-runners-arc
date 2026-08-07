@@ -31,8 +31,12 @@ resource "hcloud_network_subnet" "cluster" {
 }
 
 resource "hcloud_ssh_key" "operator" {
-  name       = "${var.cluster_name}-operator"
-  public_key = trimspace(var.ssh_public_key)
+  for_each = {
+    for key in var.ssh_public_keys : substr(sha256(trimspace(key)), 0, 12) => trimspace(key)
+  }
+
+  name       = "${var.cluster_name}-operator-${each.key}"
+  public_key = each.value
 }
 
 resource "hcloud_firewall" "cluster" {
@@ -91,7 +95,7 @@ resource "hcloud_server" "node" {
   image                    = var.image
   server_type              = var.server_type
   location                 = var.location
-  ssh_keys                 = [hcloud_ssh_key.operator.id]
+  ssh_keys                 = [for key in hcloud_ssh_key.operator : key.id]
   firewall_ids             = [hcloud_firewall.cluster.id]
   shutdown_before_deletion = true
 
@@ -115,7 +119,7 @@ resource "hcloud_server" "node" {
   user_data = yamlencode({
     users = [{
       name                = "root"
-      ssh_authorized_keys = [trimspace(var.ssh_public_key)]
+      ssh_authorized_keys = [for key in var.ssh_public_keys : trimspace(key)]
     }]
     disable_root = false
     ssh_pwauth   = false

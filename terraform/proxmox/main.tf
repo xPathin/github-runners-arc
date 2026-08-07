@@ -76,7 +76,7 @@ resource "proxmox_virtual_environment_vm" "node" {
 
     user_account {
       username = "root"
-      keys     = [trimspace(var.ssh_public_key)]
+      keys     = [for key in var.ssh_public_keys : trimspace(key)]
     }
   }
 

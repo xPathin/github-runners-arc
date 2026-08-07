@@ -36,6 +36,22 @@
       ansible.builtin.command: "timedatectl set-timezone {{ runner_timezone }}"
       when: current_timezone.stdout != runner_timezone
 
+    - name: Create the root SSH directory
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Install operator SSH keys
+      ansible.builtin.copy:
+        dest: /root/.ssh/authorized_keys
+        owner: root
+        group: root
+        mode: "0600"
+        content: "{{ operator_ssh_public_keys | join('\n') }}\n"
+
     - name: Install key-only SSH policy
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/90-github-runners.conf

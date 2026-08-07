@@ -12,3 +12,7 @@ output "nodes" {
     }
   }
 }
+
+output "deployment_id" {
+  value = var.deployment_id
+}

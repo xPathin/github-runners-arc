@@ -10,9 +10,11 @@ On a Linux x86_64 workstation, install `aws`, `bash`, `bws`, `curl`, `gh`,
 `python3` with venv support (`python3-venv` on Debian/Ubuntu), `rg`,
 `secret-tool`, `ssh`, and `unzip`, then:
 
+Add each operator's public key to `config/authorized_keys`. Load a matching
+private key in the SSH agent, then:
+
 ```bash
 gh auth login
-ssh-add
 cp .env.example .env
 just validate
 ```
