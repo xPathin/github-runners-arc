@@ -81,6 +81,7 @@ variable "nodes" {
     cloud_init_gw = optional(string)
     mac_address   = optional(string)
     cores         = number
+    cpu_units     = number
     memory_mb     = number
     disk_gb       = number
     adopted       = optional(bool, false)
@@ -94,6 +95,13 @@ variable "nodes" {
   validation {
     condition     = length(distinct([for node in values(var.nodes) : node.vm_id])) == length(var.nodes)
     error_message = "Every node vm_id must be unique."
+  }
+
+  validation {
+    condition = alltrue([
+      for node in values(var.nodes) : node.cpu_units >= 1 && node.cpu_units <= 10000 && floor(node.cpu_units) == node.cpu_units
+    ])
+    error_message = "Every node cpu_units value must be an integer from 1 through 10000."
   }
 
   validation {

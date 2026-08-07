@@ -38,6 +38,7 @@ resource "proxmox_virtual_environment_vm" "node" {
     cores   = each.value.cores
     sockets = 1
     type    = "host"
+    units   = each.value.cpu_units
   }
 
   memory {
