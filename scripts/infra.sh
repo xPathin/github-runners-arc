@@ -51,7 +51,7 @@ vm_datastore=$3
 user='github-runners-iac@pve'
 role='GithubRunnersIac'
 pool='github-runners'
-privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Allocate Pool.Audit Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
+privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Allocate Pool.Audit Sys.AccessNetwork Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
 
 if ! pveum user list --output-format json | jq -e --arg user "$user" '.[] | select(.userid == $user)' >/dev/null; then
   pveum user add "$user" --comment 'OpenTofu identity for GitHub runner VMs'
@@ -394,8 +394,10 @@ migrate_state() {
   local remote_state remote_error remote_serial remote_resources local_lineage remote_lineage local_serial
 
   [[ -s "$state_file" ]] || die "local state does not exist: $state_file"
-  platform_state_file_is_valid "$state_file" "$platform" || \
+  if ! platform_state_file_is_valid "$state_file" "$platform" && \
+      ! platform_state_file_is_destroyed "$state_file"; then
     die "Local state does not belong to the $platform runner platform"
+  fi
   mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
   export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
   write_backend_config "$platform" "$backend_config"
@@ -422,6 +424,7 @@ migrate_state() {
   remote_serial=$(jq -r '.serial // 0' "$remote_state")
   if [[ -n "$remote_lineage" && "$local_lineage" == "$remote_lineage" && \
       "$local_serial" == "$remote_serial" ]]; then
+    mark_platform_state_initialized "$platform"
     touch "$state_dir/local-state-migrated"
     rm -f -- "$remote_state"
     log "completed prior state migration; local recovery copy retained at $state_file"
@@ -444,6 +447,7 @@ migrate_state() {
   remote_serial=$(jq -r .serial "$remote_state")
   [[ "$local_lineage" == "$remote_lineage" && "$local_serial" == "$remote_serial" ]] || \
     die "remote state verification failed; local state was retained"
+  mark_platform_state_initialized "$platform"
   touch "$state_dir/local-state-migrated"
   rm -f -- "$remote_state"
   log "state migrated; local recovery copy retained at $state_file"

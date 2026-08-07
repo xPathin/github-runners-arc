@@ -25,6 +25,5 @@ nodes = {
     cpu_units     = 1000
     memory_mb     = 24576
     disk_gb       = 200
-    adopted       = true
   }
 }

@@ -157,8 +157,10 @@ case "$STATE_BACKEND" in
     probe_state_backend
     pending_local_state=false
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
-      platform_state_file_is_valid "$state_file" "$platform" || \
+      if ! platform_state_file_is_valid "$state_file" "$platform" && \
+          ! platform_state_file_is_destroyed "$state_file"; then
         die "Local state does not belong to the $platform runner platform"
+      fi
       pending_local_state=true
     fi
     allow_identity_create=false
@@ -207,48 +209,6 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
   rm -f -- "$remote_state_check" "$remote_state_error"
   mv "$backend_candidate" "$backend_file"
 fi
-if [[ "$platform" == proxmox ]]; then
-  configured_node=$(printf '%s\n' 'var.proxmox_node_name' | \
-    "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
-  [[ "$configured_node" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid Proxmox node name: $configured_node"
-  proxmox_nodes_json=$(printf '%s\n' 'jsonencode(var.nodes)' | \
-    "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
-  while IFS=$'\t' read -r node_name import_vm_id; do
-    [[ "$node_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || \
-      die "invalid adopted node name: $node_name"
-    import_id="$configured_node/$import_vm_id"
-    address="proxmox_virtual_environment_vm.node[\"$node_name\"]"
-    if ! "$tofu" -chdir="$work_dir" state show "$address" >/dev/null 2>&1; then
-      remote_vm_record=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- "$configured_node" "$import_vm_id" <<'REMOTE'
-set -Eeuo pipefail
-pvesh get /cluster/resources --type vm --output-format json | jq -r \
-  --arg node "$1" --argjson vm_id "$2" \
-  '.[] | select(.type == "qemu" and .node == $node and .vmid == $vm_id) | [.name, (.pool // "")] | @tsv'
-REMOTE
-      )
-      if [[ -z "$remote_vm_record" ]]; then
-        if [[ "$action" == setup ]]; then
-          proxmox_nodes_json=$(jq -c --arg node "$node_name" \
-            '.[$node].adopted = false' <<< "$proxmox_nodes_json")
-          terraform_var_args=(-var-file=environment.tfvars "-var=nodes=$proxmox_nodes_json")
-        fi
-        log "adoption target $import_id is absent; creating $node_name"
-      else
-        IFS=$'\t' read -r remote_vm_name remote_vm_pool <<< "$remote_vm_record"
-        [[ "$remote_vm_name" == "$node_name" ]] || \
-          die "adoption target $import_id is not named $node_name"
-        if [[ "$remote_vm_pool" != github-runners ]]; then
-          ssh "${ssh_options[@]}" "$PROXMOX_HOST" \
-            pvesh set /pools --poolid github-runners --vms "$import_vm_id" --allow-move 1 >/dev/null
-        fi
-        log "adopting existing Proxmox VM $import_id as $node_name"
-        "$tofu" -chdir="$work_dir" import -input=false -var-file=environment.tfvars "$address" "$import_id"
-      fi
-    fi
-  done < <(jq -r 'to_entries[] | select(.value.adopted) | [.key, (.value.vm_id | tostring)] | @tsv' \
-    <<< "$proxmox_nodes_json")
-fi
-
 if [[ "$action" == destroy ]]; then
   if "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file" 2>/dev/null && \
       [[ $(jq 'length' "$nodes_file") -gt 0 ]]; then
@@ -287,17 +247,6 @@ unsafe_change_count=$(jq '
   )] | length' "$plan_json")
 [[ "$unsafe_change_count" -eq 0 ]] || \
   die "refusing $unsafe_change_count replacement or machine deletion change(s); inspect the saved plan"
-if [[ "$platform" == proxmox ]]; then
-  unimported_adopted_count=$(jq '
-    .variables.nodes.value as $nodes |
-    [.resource_changes[]? | select(
-      .type == "proxmox_virtual_environment_vm" and
-      (.change.actions | index("create")) and
-      ($nodes[.index].adopted // false)
-    )] | length' "$plan_json")
-  [[ "$unimported_adopted_count" -eq 0 ]] || \
-    die "refusing $unimported_adopted_count unresolved adopted node(s)"
-fi
 if ! "$tofu" -chdir="$work_dir" output -json nodes > "$current_nodes_file" 2>/dev/null; then
   printf '%s\n' '{}' > "$current_nodes_file"
 fi

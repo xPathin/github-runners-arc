@@ -107,7 +107,7 @@ canonical_allowed_account() {
 }
 
 load_scale_set_records() {
-  local values_file profile github_url target account normalized scale_set secret_name scope runner_group
+  local values_file profile github_url target account normalized scale_set secret_name scope runner_group min_runners
   local -A configured_targets=()
   local control_scale_set=false
 
@@ -139,6 +139,8 @@ load_scale_set_records() {
     if [[ "$profile" == control ]]; then
       [[ "$target" == "$CONTROL_REPOSITORY" && "$scale_set" == arc-control-runners ]] || \
         die "$values_file must target current-repository as arc-control-runners"
+      min_runners=$(awk '$1 == "minRunners:" { print $2 }' "$values_file")
+      [[ "$min_runners" == 0 ]] || die "$values_file must set minRunners to 0"
       control_scale_set=true
     fi
 
@@ -418,11 +420,13 @@ REMOTE
 set -Eeuo pipefail
 declare -A desired=() desired_namespaces=()
 for record in "$@"; do desired["$record"]=1; desired_namespaces["${record%%/*}"]=1; done
-mapfile -t namespaces < <(kubectl get ns -o json | jq -r '.items[] | select(
+namespace_list=$(kubectl get ns -o json | jq -r '.items[] | select(
   .metadata.labels["app.kubernetes.io/managed-by"] == "github-runners-arc" or
   .metadata.labels["app.kubernetes.io/part-of"] == "arc") | .metadata.name')
+mapfile -t namespaces < <(printf '%s' "$namespace_list")
 for namespace in "${namespaces[@]}"; do
-  mapfile -t releases < <(helm list -n "$namespace" -q)
+  release_list=$(helm list -n "$namespace" -q)
+  mapfile -t releases < <(printf '%s' "$release_list")
   for release in "${releases[@]}"; do
     [[ -n "${desired[$namespace/$release]:-}" ]] && continue
     scale_set=$(helm get values "$release" -n "$namespace" --all -o json | jq -r '.runnerScaleSetName')
@@ -439,7 +443,9 @@ for namespace in "${namespaces[@]}"; do
     fi
     helm uninstall "$release" -n "$namespace" --wait --timeout 5m
   done
-  [[ -n "${desired_namespaces[$namespace]:-}" || -n $(helm list -n "$namespace" -q) ]] || kubectl delete ns "$namespace" --wait --timeout=5m
+  remaining_releases=$(helm list -n "$namespace" -q)
+  [[ -n "${desired_namespaces[$namespace]:-}" || -n "$remaining_releases" ]] || \
+    kubectl delete ns "$namespace" --wait --timeout=5m
 done
 REMOTE
 
@@ -464,12 +470,14 @@ drain_and_remove_scale_sets() {
   log "draining $platform runner scale sets"
   ssh "${ssh_options[@]}" "root@$primary" bash -s <<'REMOTE'
 set -Eeuo pipefail
-mapfile -t namespaces < <(kubectl get ns -o json | jq -r '.items[] | select(
+namespace_list=$(kubectl get ns -o json | jq -r '.items[] | select(
   .metadata.labels["app.kubernetes.io/managed-by"] == "github-runners-arc" or
   .metadata.labels["app.kubernetes.io/part-of"] == "arc") | .metadata.name')
+mapfile -t namespaces < <(printf '%s' "$namespace_list")
 for namespace in "${namespaces[@]}"; do
-  mapfile -t scale_sets < <(kubectl get autoscalingrunnersets.actions.github.com -n "$namespace" \
+  scale_set_list=$(kubectl get autoscalingrunnersets.actions.github.com -n "$namespace" \
     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+  mapfile -t scale_sets < <(printf '%s' "$scale_set_list")
   for scale_set in "${scale_sets[@]}"; do
     kubectl patch autoscalingrunnerset.actions.github.com "$scale_set" -n "$namespace" \
       --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
@@ -485,7 +493,8 @@ done
 [[ "$current" -eq 0 ]] || { echo 'runner jobs did not drain within 30 minutes' >&2; exit 1; }
 
 for namespace in "${namespaces[@]}"; do
-  mapfile -t releases < <(helm list -n "$namespace" -q)
+  release_list=$(helm list -n "$namespace" -q)
+  mapfile -t releases < <(printf '%s' "$release_list")
   for release in "${releases[@]}"; do
     helm uninstall "$release" -n "$namespace" --wait --timeout 5m
   done

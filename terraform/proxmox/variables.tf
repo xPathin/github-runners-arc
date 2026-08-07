@@ -83,7 +83,6 @@ variable "nodes" {
     cpu_units     = number
     memory_mb     = number
     disk_gb       = number
-    adopted       = optional(bool, false)
   }))
 
   validation {
@@ -105,7 +104,7 @@ variable "nodes" {
 
   validation {
     condition = alltrue([
-      for node in values(var.nodes) : node.adopted || (
+      for node in values(var.nodes) : (
         can(cidrnetmask(node.cloud_init_ip)) && try(split("/", node.cloud_init_ip)[0] == node.internal_ip, false)
       )
     ])

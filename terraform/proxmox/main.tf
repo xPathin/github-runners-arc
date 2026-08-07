@@ -1,6 +1,4 @@
 resource "proxmox_download_file" "debian_cloud_image" {
-  count = anytrue([for node in values(var.nodes) : !node.adopted]) ? 1 : 0
-
   content_type       = "import"
   datastore_id       = var.image_datastore
   node_name          = var.proxmox_node_name
@@ -50,7 +48,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   disk {
     datastore_id = var.vm_datastore
     interface    = "scsi0"
-    import_from  = each.value.adopted ? null : proxmox_download_file.debian_cloud_image[0].id
+    import_from  = proxmox_download_file.debian_cloud_image.id
     size         = each.value.disk_gb
     discard      = "on"
     iothread     = true
