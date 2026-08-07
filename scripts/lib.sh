@@ -302,6 +302,20 @@ install_scale_sets() {
       "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
       "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
 set -Eeuo pipefail
+current_scale_set=$(helm get values "$1" -n "$3" --all -o json 2>/dev/null | jq -r '.runnerScaleSetName // empty' || true)
+if [[ -n "$current_scale_set" && "$current_scale_set" != "$5" ]] && \
+    kubectl get autoscalingrunnerset.actions.github.com "$current_scale_set" -n "$3" >/dev/null 2>&1; then
+  kubectl patch autoscalingrunnerset.actions.github.com "$current_scale_set" -n "$3" \
+    --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
+  current=1
+  for attempt in $(seq 1 360); do
+    current=$(kubectl get autoscalingrunnerset.actions.github.com "$current_scale_set" -n "$3" \
+      -o jsonpath='{.status.currentRunners}')
+    [[ "${current:-0}" -eq 0 ]] && break
+    sleep 5
+  done
+  [[ "${current:-0}" -eq 0 ]] || { echo "runner jobs did not drain: $3/$current_scale_set" >&2; exit 1; }
+fi
 helm upgrade --install "$1" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
   --version "$2" --namespace "$3" --values "$4" \

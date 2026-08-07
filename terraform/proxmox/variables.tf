@@ -92,6 +92,11 @@ variable "nodes" {
   }
 
   validation {
+    condition     = length(distinct([for node in values(var.nodes) : node.vm_id])) == length(var.nodes)
+    error_message = "Every node vm_id must be unique."
+  }
+
+  validation {
     condition     = contains([1, 3], length([for node in values(var.nodes) : node if node.role == "server"]))
     error_message = "The cluster must have 1 or 3 servers."
   }

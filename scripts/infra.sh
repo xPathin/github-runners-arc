@@ -31,19 +31,12 @@ bootstrap_tools() {
   fi
 }
 
-ensure_proxmox_token() {
-  local credentials_file="$repo_root/secrets/proxmox.env"
-  local token_json token_id token_value
-  install -d -m 0700 "$(dirname -- "$credentials_file")"
-  [[ -s "$credentials_file" ]] && return 0
-
-  log "creating a dedicated Proxmox API identity for managed runner VMs"
-  token_json=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s <<'REMOTE'
+ensure_proxmox_identity() {
+  ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s <<'REMOTE'
 set -Eeuo pipefail
 user='github-runners-iac@pve'
 role='GithubRunnersIac'
-token_name='provider'
-privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
+privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit SDN.Use Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
 
 if ! pveum user list --output-format json | jq -e --arg user "$user" '.[] | select(.userid == $user)' >/dev/null; then
   pveum user add "$user" --comment 'OpenTofu identity for GitHub runner VMs'
@@ -54,6 +47,20 @@ else
   pveum role add "$role" --privs "$privileges"
 fi
 pveum acl modify / --users "$user" --roles "$role" --propagate 1
+REMOTE
+}
+
+ensure_proxmox_token() {
+  local credentials_file="$repo_root/secrets/proxmox.env"
+  local token_json token_id token_value
+  install -d -m 0700 "$(dirname -- "$credentials_file")"
+  [[ -s "$credentials_file" ]] && return 0
+
+  log "creating a dedicated Proxmox API token for managed runner VMs"
+  token_json=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s <<'REMOTE'
+set -Eeuo pipefail
+user='github-runners-iac@pve'
+token_name='provider'
 if pveum user token list "$user" --output-format json | jq -e --arg token "$token_name" '.[] | select(.tokenid == $token)' >/dev/null; then
   pveum user token remove "$user" "$token_name"
 fi
@@ -255,7 +262,7 @@ migrate_state() {
   local state_file="$state_dir/terraform.tfstate"
   local work_dir="$state_dir/state-migration"
   local backend_config="$state_dir/backend.hcl"
-  local remote_state remote_serial remote_resources local_lineage remote_lineage local_serial
+  local remote_state remote_error remote_serial remote_resources local_lineage remote_lineage local_serial
 
   probe_state_backend
   [[ -s "$state_file" ]] || die "local state does not exist: $state_file"
@@ -268,7 +275,17 @@ migrate_state() {
   cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
   "$tofu" -chdir="$work_dir" init -input=false -backend-config="$backend_config"
   remote_state=$(mktemp)
-  "$tofu" -chdir="$work_dir" state pull > "$remote_state"
+  remote_error=$(mktemp)
+  if ! "$tofu" -chdir="$work_dir" state pull > "$remote_state" 2> "$remote_error"; then
+    if rg -q 'No state file was found' "$remote_error"; then
+      printf '%s\n' '{}' > "$remote_state"
+    else
+      cat "$remote_error" >&2
+      rm -f -- "$remote_state" "$remote_error"
+      die "remote state could not be read"
+    fi
+  fi
+  rm -f -- "$remote_error"
   remote_serial=$(jq -r '.serial // 0' "$remote_state")
   remote_resources=$(jq -r '[.resources[]?] | length' "$remote_state")
   [[ "$remote_serial" -eq 0 && "$remote_resources" -eq 0 ]] || die "remote state is not empty"
