@@ -338,7 +338,7 @@ install_scale_sets() {
   local record account target scope namespace scale_set registered_scale_set secret_name values_file installation_id
   local values_name
   local -a desired_releases=()
-  for command in ssh scp curl jq openssl; do need_command "$command"; done
+  for command in ssh curl jq openssl; do need_command "$command"; done
   [[ "${#VERIFIED_SCALE_SET_RECORDS[@]}" -gt 0 ]] || die "GitHub App preflight was not run"
   wait_for_ssh "$RUNNER_HOST" 10
   ssh "${ssh_options[@]}" "$RUNNER_HOST" 'install -d -m 0700 /root/arc'
@@ -348,7 +348,8 @@ install_scale_sets() {
     registered_scale_set="$scale_set-$platform"
     import_app_secret "$namespace" "$secret_name" "$installation_id"
     values_name=$(basename -- "$values_file")
-    scp -q "$values_file" "$RUNNER_HOST:/root/arc/$values_name"
+    ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+      "umask 077; cat > '/root/arc/$values_name'" < "$values_file"
     log "reconciling scale set $scale_set for $target"
     ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
       "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \

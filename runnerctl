@@ -66,7 +66,7 @@ case "$operation" in
   *) usage ;;
 esac
 
-for command in cmp curl gh jq nc openssl rg scp ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
+for command in cmp curl gh jq nc openssl rg ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
 bootstrap_tools
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
