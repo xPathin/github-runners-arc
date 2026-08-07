@@ -50,7 +50,7 @@ resource "hcloud_firewall" "cluster" {
     direction  = "in"
     protocol   = "tcp"
     port       = "22"
-    source_ips = var.ssh_allowed_cidrs
+    source_ips = ["0.0.0.0/0", "::/0"]
   }
 
   rule {

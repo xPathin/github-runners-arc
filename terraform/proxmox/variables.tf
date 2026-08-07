@@ -68,16 +68,6 @@ variable "deployment_id" {
   type = string
 }
 
-variable "ssh_allowed_cidrs" {
-  description = "IPv4 CIDRs allowed to SSH to the runner nodes."
-  type        = list(string)
-
-  validation {
-    condition     = length(var.ssh_allowed_cidrs) > 0 && alltrue([for cidr in var.ssh_allowed_cidrs : can(cidrnetmask(cidr))])
-    error_message = "At least one IPv4 operator CIDR is required."
-  }
-}
-
 variable "nodes" {
   description = "Desired runner nodes. Removing a node removes its state-managed VM."
   type = map(object({

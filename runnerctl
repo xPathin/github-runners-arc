@@ -95,12 +95,14 @@ ssh-keygen -l -f "$ssh_keys_file" >/dev/null
 TF_VAR_ssh_public_keys=$(awk 'NF && $1 !~ /^#/' "$ssh_keys_file" | \
   jq -Rsc 'split("\n") | map(select(length > 0))')
 [[ $(jq 'length' <<< "$TF_VAR_ssh_public_keys") -gt 0 ]] || die "config/authorized_keys is empty"
-loaded_key_material=$(ssh-add -L 2>/dev/null | awk '{ print $1 " " $2 }' || true)
-matching_key=false
-while read -r key_type key_body _; do
-  grep -Fqx "$key_type $key_body" <<< "$loaded_key_material" && matching_key=true
-done < <(awk 'NF && $1 !~ /^#/' "$ssh_keys_file")
-[[ "$matching_key" == true ]] || die "SSH agent has no private key matching config/authorized_keys"
+if [[ "$action" == setup ]]; then
+  loaded_key_material=$(ssh-add -L 2>/dev/null | awk '{ print $1 " " $2 }' || true)
+  matching_key=false
+  while read -r key_type key_body _; do
+    grep -Fqx "$key_type $key_body" <<< "$loaded_key_material" && matching_key=true
+  done < <(awk 'NF && $1 !~ /^#/' "$ssh_keys_file")
+  [[ "$matching_key" == true ]] || die "SSH agent has no private key matching config/authorized_keys"
+fi
 export TF_VAR_ssh_public_keys
 : "${DEPLOYMENT_ID:?Set DEPLOYMENT_ID from .env.example}"
 export TF_VAR_deployment_id="$DEPLOYMENT_ID"
@@ -120,8 +122,6 @@ else
   fi
   : "${HCLOUD_TOKEN:?Store HCLOUD_TOKEN in Bitwarden or ignored secrets/hetzner.env}"
   export HCLOUD_TOKEN
-  rg -q '203\.0\.113\.1/32' "$terraform_dir/environment.tfvars" && \
-    die "replace the documentation-only Hetzner SSH CIDR before applying"
 fi
 
 [[ "$work_dir" == "$repo_root/.state/$platform/workdir" ]] || die "unsafe generated work directory: $work_dir"

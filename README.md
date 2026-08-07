@@ -114,9 +114,10 @@ For Hetzner:
 4. Before closing the window, create Bitwarden secret `HCLOUD_TOKEN` with the
    displayed token.
 5. Complete **Remote state** above.
-6. Replace the example SSH CIDR in `terraform/hetzner/environment.tfvars` with
-   the operator's public IPv4 `/32`.
-7. Run `just setup --hetzner`.
+6. Run `just setup --hetzner`.
+
+The Hetzner firewall permits port 22 from any address. SSH remains root,
+public-key-only, using `config/authorized_keys`.
 
 ## Move providers
 

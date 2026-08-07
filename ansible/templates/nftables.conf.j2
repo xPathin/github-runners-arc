@@ -3,12 +3,6 @@
 destroy table inet github_runner_host
 
 table inet github_runner_host {
-    set ssh_ipv4 {
-        type ipv4_addr
-        flags interval
-        elements = { {{ ssh_allowed_cidrs | join(', ') }} }
-    }
-
     set cluster_ipv4 {
         type ipv4_addr
         elements = { {% for host in groups['all'] %}{{ hostvars[host].internal_ip }}{% if not loop.last %}, {% endif %}{% endfor %} }
@@ -32,7 +26,7 @@ table inet github_runner_host {
         ip6 nexthdr ipv6-icmp accept
         udp sport 67 udp dport 68 accept
 
-        ip saddr @ssh_ipv4 tcp dport 22 ct state new accept
+        tcp dport 22 ct state new accept
         ip saddr @cluster_ipv4 tcp dport { 2379-2380, 6443, 10250 } accept
         ip saddr @cluster_ipv4 udp dport 8472 accept
         ip saddr @pod_ipv4 accept

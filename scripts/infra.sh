@@ -119,7 +119,6 @@ render_inventory() {
           service_cidr: $service_cidr,
           runner_timezone: $runner_timezone,
           operator_ssh_public_keys: $operator_ssh_public_keys,
-          ssh_allowed_cidrs: $nodes[$primary].ssh_allowed_cidrs,
           k3s_registration_address: $nodes[$primary].internal_ip
         },
         children: {
@@ -392,7 +391,7 @@ validate_repo() {
     "$tofu" -chdir="$repo_root/terraform/$platform" validate
   done
   validation_dir=$(mktemp -d)
-  printf '%s\n' '{"node":{"ansible_host":"127.0.0.1","internal_ip":"10.0.0.10","role":"server","primary":true,"platform":"test","resource_id":"test","ssh_allowed_cidrs":["10.0.0.0/8"]}}' > "$validation_dir/nodes.json"
+  printf '%s\n' '{"node":{"ansible_host":"127.0.0.1","internal_ip":"10.0.0.10","role":"server","primary":true,"platform":"test","resource_id":"test"}}' > "$validation_dir/nodes.json"
   render_inventory "$validation_dir/nodes.json" "$validation_dir/inventory.json"
   ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" \
     "$ansible_playbook" -i "$validation_dir/inventory.json" "$repo_root/ansible/site.yml" --syntax-check

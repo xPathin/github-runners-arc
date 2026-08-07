@@ -53,16 +53,6 @@ variable "network_zone" {
   default = "eu-central"
 }
 
-variable "ssh_allowed_cidrs" {
-  description = "Public IPv4 CIDRs allowed to SSH to the nodes."
-  type        = list(string)
-
-  validation {
-    condition     = length(var.ssh_allowed_cidrs) > 0 && alltrue([for cidr in var.ssh_allowed_cidrs : can(cidrnetmask(cidr))])
-    error_message = "At least one IPv4 operator CIDR is required."
-  }
-}
-
 variable "ssh_public_keys" {
   type = list(string)
 
