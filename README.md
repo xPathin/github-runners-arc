@@ -33,10 +33,11 @@ Create `Ensombl Runners` with webhooks disabled and these write permissions:
 - Organization: Self-hosted runners
 
 Allow installation by any account. Install it on `CargoClaimSolutions`,
-`ensombl`, and `xPathin`; limit `xPathin` to `github-runners-arc`.
+`ensombl`, and the owner of this repository. For the repository owner, grant
+access only to this repository.
 
-`.env` contains the App ID and account allowlist. Installation IDs are found
-automatically.
+`.env` contains the App ID and additional account allowlist. The current
+repository owner is allowed automatically. Installation IDs are discovered.
 
 ## Secrets
 
@@ -62,14 +63,31 @@ printf '%s' "$BWS_ACCESS_TOKEN" | secret-tool store \
 unset BWS_ACCESS_TOKEN
 ```
 
-## State
+## Remote state
 
 `STATE_BACKEND=local` is for first bootstrap only. Before another operator or
-provider is added, create a private versioned S3-compatible bucket and set:
+provider is added:
+
+1. In Hetzner project, open **Object Storage → Create Bucket**.
+2. Select Nuremberg, choose a unique bucket name, and set visibility to
+   **Private**.
+3. Open **Security → S3 Credentials → Generate credentials** and use
+   description `github-runners-state`.
+4. Before closing the credential window, create these secrets in Bitwarden
+   project `github-runners-arc`:
+
+| Hetzner value | Bitwarden key |
+| --- | --- |
+| Access key | `AWS_ACCESS_KEY_ID` |
+| Secret key | `AWS_SECRET_ACCESS_KEY` |
+| Output of `openssl rand -base64 32` | `AWS_SSE_CUSTOMER_KEY` |
+
+The Hetzner secret key cannot be shown again. After saving all three values,
+set `.env`:
 
 ```bash
 STATE_BACKEND=s3
-STATE_S3_BUCKET=xpathin-github-runners-state
+STATE_S3_BUCKET=your-unique-bucket-name
 STATE_S3_REGION=nbg1
 STATE_S3_ENDPOINT=https://nbg1.your-objectstorage.com
 STATE_S3_KEY_PREFIX=github-runners-arc
@@ -77,9 +95,7 @@ STATE_S3_USE_PATH_STYLE=false
 STATE_S3_REQUIRE_SSE_C=true
 ```
 
-Store bucket credentials and `openssl rand -base64 32` output under the
-`AWS_*` keys above. Next setup migrates local state and verifies versioning and
-locking.
+Next setup migrates local state and verifies versioning and locking.
 
 ## Providers
 
@@ -89,10 +105,13 @@ SSH must work to the Proxmox host. No inbound application ports are needed.
 For Hetzner:
 
 1. Create project `github-runners`.
-2. Create API token `github-runners-opentofu` and store it as `HCLOUD_TOKEN`.
-3. Add Object Storage credentials as the `AWS_*` secrets above.
-4. Replace the example SSH CIDR in `terraform/hetzner/environment.tfvars`.
-5. Run `just setup --hetzner`.
+2. Open **Security → API Tokens → Generate API token**.
+3. Use description `github-runners-opentofu` and permission **Read & Write**.
+4. Before closing the window, create Bitwarden secret `HCLOUD_TOKEN` with the
+   displayed token.
+5. Complete **Remote state** above.
+6. Replace the example SSH CIDR in `terraform/hetzner/environment.tfvars`.
+7. Run `just setup --hetzner`.
 
 ## Move providers
 
@@ -108,7 +127,7 @@ Workflow labels stay stable:
 ```text
 CargoClaimSolutions       arc-freightclaims-runners
 ensombl                   arc-ensombl-runners
-xPathin/github-runners-arc arc-xpathin-runners
+current repository        arc-control-runners
 ```
 
 ## GitHub App access

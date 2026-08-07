@@ -29,13 +29,22 @@ need_command() {
 declare -a ALLOWED_ACCOUNT_LIST=()
 declare -a SCALE_SET_RECORDS=()
 
+load_control_repository() {
+  if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
+    need_command gh
+    CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
+    CONTROL_ACCOUNT=${CONTROL_REPOSITORY%%/*}
+  fi
+}
+
 load_allowed_accounts() {
   local raw_entry account normalized
   local -a raw_entries=()
   local -A seen=()
 
+  load_control_repository
   ALLOWED_ACCOUNT_LIST=()
-  IFS=',' read -r -a raw_entries <<< "${ALLOWED_ACCOUNTS:-}"
+  IFS=',' read -r -a raw_entries <<< "${ALLOWED_ACCOUNTS:-},$CONTROL_ACCOUNT"
 
   for raw_entry in "${raw_entries[@]}"; do
     account=${raw_entry#"${raw_entry%%[![:space:]]*}"}
@@ -77,6 +86,7 @@ load_scale_set_records() {
 
   while IFS= read -r values_file; do
     github_url=$(awk '$1 == "githubConfigUrl:" { print $2 }' "$values_file")
+    [[ "$github_url" != current-repository ]] || github_url="https://github.com/$CONTROL_REPOSITORY"
     scale_set=$(awk '$1 == "runnerScaleSetName:" { print $2 }' "$values_file")
     secret_name=$(awk '$1 == "githubConfigSecret:" { print $2 }' "$values_file")
     [[ "$github_url" == https://github.com/* ]] || die "invalid githubConfigUrl in $values_file"
@@ -284,7 +294,7 @@ install_scale_sets() {
     import_app_secret "$namespace" "$secret_name" "$installation_id"
     values_name=$(basename -- "$values_file")
     source_hash=$(sha256sum "$values_file" | awk '{ print $1 }')
-    values_hash=$(printf '%s:%s\n' "$source_hash" "$registered_scale_set" | sha256sum | awk '{ print $1 }')
+    values_hash=$(printf '%s:%s:%s\n' "$source_hash" "$registered_scale_set" "$target" | sha256sum | awk '{ print $1 }')
     scp -q "$values_file" "$RUNNER_HOST:/root/arc/$values_name"
     current_values_hash=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
       "kubectl get namespace '$namespace' -o json | jq -r '.metadata.annotations[\"github-runners-arc/values-sha256\"] // empty'")
@@ -294,12 +304,13 @@ install_scale_sets() {
       log "reconciling scale set $scale_set for $target"
       ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
         "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
-        "$registered_scale_set" "arc-platform-$platform" <<'REMOTE'
+        "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
 set -Eeuo pipefail
 helm upgrade --install "$1" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
   --version "$2" --namespace "$3" --values "$4" \
   --set-string "runnerScaleSetName=$5" \
+  --set-string "githubConfigUrl=$7" \
   --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
   --wait --timeout 5m
 REMOTE

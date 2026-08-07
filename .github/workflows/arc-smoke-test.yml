@@ -16,7 +16,7 @@ permissions: {}
 jobs:
   smoke:
     runs-on:
-      - arc-xpathin-runners
+      - arc-control-runners
       - ${{ format('arc-platform-{0}', inputs.platform || 'proxmox') }}
     timeout-minutes: 10
     steps:

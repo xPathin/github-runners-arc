@@ -1,0 +1,13 @@
+githubConfigUrl: current-repository
+githubConfigSecret: arc-control-github-app
+runnerScaleSetName: arc-control-runners
+
+minRunners: 0
+maxRunners: 1
+
+containerMode:
+  type: dind
+
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
