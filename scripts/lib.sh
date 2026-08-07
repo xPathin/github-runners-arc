@@ -31,6 +31,12 @@ declare -a SCALE_SET_RECORDS=()
 declare -a VERIFIED_SCALE_SET_RECORDS=()
 hardened_runner_group=private-runners
 
+load_deployment_id() {
+  IFS= read -r deployment_id < "$repo_root/config/deployment-id"
+  [[ "$deployment_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] || \
+    die "config/deployment-id must contain a UUID"
+}
+
 load_control_repository() {
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh
@@ -83,6 +89,7 @@ canonical_allowed_account() {
 load_scale_set_records() {
   local values_file profile github_url target account normalized scale_set secret_name scope runner_group
   local -A configured_targets=()
+  local control_scale_set=false
 
   load_allowed_accounts
   SCALE_SET_RECORDS=()
@@ -109,6 +116,11 @@ load_scale_set_records() {
     profile=${profile%.yaml}
     [[ "$profile" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "invalid scale-set profile: $profile"
     [[ "$profile" != systems ]] || die "reserved scale-set profile: $profile"
+    if [[ "$profile" == control ]]; then
+      [[ "$target" == "$CONTROL_REPOSITORY" && "$scale_set" == arc-control-runners ]] || \
+        die "$values_file must target current-repository as arc-control-runners"
+      control_scale_set=true
+    fi
 
     runner_group=$(awk '$1 == "runnerGroup:" { print $2 }' "$values_file")
     if [[ "$scope" == organization ]]; then
@@ -127,6 +139,8 @@ load_scale_set_records() {
     configured_targets[$normalized]=1
     SCALE_SET_RECORDS+=("$account|$target|$scope|arc-$profile|$scale_set|$secret_name|$values_file")
   done < <(find "$repo_root/config" -maxdepth 1 -type f -name 'values-*.yaml' -print | sort)
+
+  [[ "$control_scale_set" == true ]] || die "config/values-control.yaml is required"
 
 }
 

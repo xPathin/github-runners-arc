@@ -451,6 +451,7 @@ validate_repo() {
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
   ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
+  load_deployment_id
   load_scale_set_records
   "$tofu" fmt -check -recursive "$repo_root/terraform"
   for platform in proxmox hetzner; do
