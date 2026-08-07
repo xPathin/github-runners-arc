@@ -140,7 +140,7 @@ case "$STATE_BACKEND" in
 esac
 
 "$tofu" -chdir="$work_dir" init -input=false "${backend_args[@]}"
-if [[ "$action" == setup && "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
+if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
   IFS=',' read -r -a imports <<< "$PROXMOX_ADOPT_IMPORTS"
   for import_record in "${imports[@]}"; do
     node_name=${import_record%%=*}
@@ -192,6 +192,17 @@ fi
 if ! "$tofu" -chdir="$work_dir" output -json nodes > "$current_nodes_file" 2>/dev/null; then
   printf '%s\n' '{}' > "$current_nodes_file"
 fi
+recreated_node_count=$(jq --slurpfile current "$current_nodes_file" '
+  [.resource_changes[]? |
+    . as $change |
+    select(
+      ($change.type == "proxmox_virtual_environment_vm" or $change.type == "hcloud_server") and
+      ($change.change.actions | index("create")) and
+      $current[0][$change.index] != null
+    )
+  ] | length' "$plan_json")
+[[ "$recreated_node_count" -eq 0 ]] || \
+  die "refusing to recreate $recreated_node_count existing cluster node(s); restore or rebuild the platform"
 topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
   .variables.nodes.value as $planned |
   (($current[0] // {}) | to_entries | map(select(.value.role == "server") | .key) | sort | .[0]) as $legacy_primary |
@@ -199,12 +210,14 @@ topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
     . as $node |
     select($planned[$node.key] != null and (
       $node.value.role != $planned[$node.key].role or
+      $node.value.ansible_host != $planned[$node.key].ansible_host or
+      $node.value.internal_ip != $planned[$node.key].internal_ip or
       (if ($node.value | has("primary")) then $node.value.primary else $node.key == $legacy_primary end) !=
         ($planned[$node.key].primary // false)
     ))
   ] | length' "$plan_json")
 [[ "$topology_change_count" -eq 0 ]] || \
-  die "refusing $topology_change_count existing node role or primary change(s)"
+  die "refusing $topology_change_count existing node role, primary, or address change(s)"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
 "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
 render_inventory "$nodes_file" "$inventory_file"
