@@ -475,6 +475,7 @@ validate_repo() {
   local ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
+  load_control_repository
   [[ "$ARC_RUNNER_BASE_IMAGE" == *@sha256:* && "$ARC_RUNNER_IMAGE" == *@sha256:* ]] || \
     die "runner images must be digest-pinned"
   validate_cluster_cidrs

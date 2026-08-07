@@ -94,11 +94,14 @@ validate_cluster_cidrs() {
 }
 
 load_control_repository() {
+  local owner
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh
     CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
   fi
   [[ "$CONTROL_REPOSITORY" == */* ]] || die "CONTROL_REPOSITORY must be OWNER/REPOSITORY"
+  owner=${CONTROL_REPOSITORY%%/*}
+  ARC_RUNNER_IMAGE="ghcr.io/${owner,,}/github-runners-ubuntu-24.04@$ARC_RUNNER_IMAGE_DIGEST"
 }
 
 load_allowed_accounts() {
