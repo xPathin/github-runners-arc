@@ -51,7 +51,7 @@ vm_datastore=$3
 user='github-runners-iac@pve'
 role='GithubRunnersIac'
 pool='github-runners'
-privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Audit Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
+privileges='Datastore.Allocate Datastore.AllocateSpace Datastore.AllocateTemplate Datastore.Audit Pool.Allocate Pool.Audit Sys.Audit Sys.Modify VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit VM.Migrate VM.PowerMgmt'
 
 if ! pveum user list --output-format json | jq -e --arg user "$user" '.[] | select(.userid == $user)' >/dev/null; then
   pveum user add "$user" --comment 'OpenTofu identity for GitHub runner VMs'
@@ -314,6 +314,14 @@ platform_state_file_is_valid() {
     (.outputs.nodes.value | type) == "object" and
     ([.outputs.nodes.value[]?.platform] | all(. == $platform))
   ' "$state_file" >/dev/null
+}
+
+platform_state_file_is_destroyed() {
+  jq -e '
+    .lineage != null and
+    ([.resources[]?] | length) == 0 and
+    ((.outputs // {}) | length) == 0
+  ' "$1" >/dev/null
 }
 
 verify_state_identity() {

@@ -181,11 +181,15 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
     fi
   fi
   if [[ "$remote_state_exists" == true ]]; then
-    if ! platform_state_file_is_valid "$remote_state_check" "$platform"; then
+    if platform_state_file_is_valid "$remote_state_check" "$platform"; then
+      mark_platform_state_initialized "$platform"
+    elif platform_state_file_is_destroyed "$remote_state_check" && \
+        platform_state_initialized "$platform"; then
+      :
+    else
       rm -f -- "$remote_state_check" "$remote_state_error"
       die "Remote state does not belong to the $platform runner platform"
     fi
-    mark_platform_state_initialized "$platform"
   else
     platform_state_initialized "$platform" && \
       die "remote $platform state is missing; restore its versioned object before continuing"
