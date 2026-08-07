@@ -220,8 +220,8 @@ REMOTE
   load_allowed_accounts
   for account in "${ALLOWED_ACCOUNT_LIST[@]}"; do
     [[ $(gh api "/users/$account" --jq .type) == Organization ]] || continue
-    public_allowed=$(gh api --paginate --slurp "/orgs/$account/actions/runner-groups?per_page=100" \
-      --jq ".[].runner_groups[] | select(.name == \"$hardened_runner_group\") | .allows_public_repositories")
+    public_allowed=$(gh api --paginate "/orgs/$account/actions/runner-groups?per_page=100" \
+      --jq ".runner_groups[] | select(.name == \"$hardened_runner_group\") | .allows_public_repositories")
     [[ "$public_allowed" == false ]] || die "$account/$hardened_runner_group allows public repositories"
   done
   log "nodes, ARC listeners, and GitHub policies passed"

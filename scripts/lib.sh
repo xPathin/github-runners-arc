@@ -271,8 +271,8 @@ configure_github() {
       continue
     fi
     organization=$account
-    group_id=$(gh api --paginate --slurp "/orgs/$organization/actions/runner-groups?per_page=100" \
-      --jq ".[].runner_groups[] | select(.name == \"$hardened_runner_group\") | .id" | head -n1)
+    group_id=$(gh api --paginate "/orgs/$organization/actions/runner-groups?per_page=100" \
+      --jq ".runner_groups[] | select(.name == \"$hardened_runner_group\") | .id" | head -n1)
     if [[ -z "$group_id" ]]; then
       log "creating $organization/$hardened_runner_group"
       gh api --method POST "/orgs/$organization/actions/runner-groups" \
