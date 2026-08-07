@@ -14,7 +14,6 @@ set +a
 source "$repo_root/scripts/lib.sh"
 # shellcheck source=scripts/infra.sh
 source "$repo_root/scripts/infra.sh"
-validate_cluster_cidrs
 
 usage() {
   cat >&2 <<'EOF'
@@ -69,6 +68,7 @@ esac
 
 for command in cmp curl gh git jq nc openssl rg ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
 bootstrap_tools
+[[ "$action" == setup ]] && validate_cluster_cidrs
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
 terraform_dir="$repo_root/terraform/$platform"
@@ -109,6 +109,7 @@ load_deployment_id
 export TF_VAR_deployment_id="$deployment_id"
 if [[ "$action" == setup ]]; then
   preflight_github
+  configure_github
 fi
 
 if [[ "$platform" == proxmox ]]; then
@@ -366,7 +367,6 @@ ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" ANSIBLE_SSH_ARGS="${ssh_options[
   "$ansible_playbook" -i "$inventory_file" "$repo_root/ansible/site.yml"
 primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
 export RUNNER_HOST="root@$primary_host"
-configure_github
 install_scale_sets
 verify_cluster "$inventory_file"
 

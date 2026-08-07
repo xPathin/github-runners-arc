@@ -38,8 +38,8 @@ load_deployment_id() {
 }
 
 validate_cluster_cidrs() {
-  local name cidr address prefix octet
-  local -a octets=()
+  local name cidr address prefix octet value mask
+  local -a octets=() starts=() ends=()
   for name in POD_CIDR SERVICE_CIDR; do
     cidr=${!name:-}
     [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || \
@@ -49,7 +49,12 @@ validate_cluster_cidrs() {
     IFS=. read -r -a octets <<< "$address"
     for octet in "${octets[@]}"; do ((10#$octet <= 255)) || die "$name must be an IPv4 CIDR"; done
     ((prefix <= 32)) || die "$name must be an IPv4 CIDR"
+    value=$(((10#${octets[0]} << 24) | (10#${octets[1]} << 16) | (10#${octets[2]} << 8) | 10#${octets[3]}))
+    mask=$((prefix == 0 ? 0 : (0xffffffff << (32 - prefix)) & 0xffffffff))
+    starts+=("$((value & mask))")
+    ends+=("$(((value & mask) | (0xffffffff ^ mask)))")
   done
+  ((starts[0] > ends[1] || starts[1] > ends[0])) || die "POD_CIDR and SERVICE_CIDR must not overlap"
 }
 
 load_control_repository() {

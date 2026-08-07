@@ -230,6 +230,10 @@ REMOTE
 state_aws_args() {
   STATE_AWS_ARGS=(--region "$STATE_S3_REGION")
   [[ -z "${STATE_S3_ENDPOINT:-}" ]] || STATE_AWS_ARGS+=(--endpoint-url "$STATE_S3_ENDPOINT")
+  STATE_SSE_ARGS=()
+  if [[ "${STATE_S3_REQUIRE_SSE_C:-false}" == true ]]; then
+    STATE_SSE_ARGS+=(--sse-customer-algorithm AES256 --sse-customer-key "$AWS_SSE_CUSTOMER_KEY")
+  fi
 }
 
 require_remote_state_config() {
@@ -282,9 +286,9 @@ probe_state_backend() {
   probe_body=$(mktemp)
   second_output=$(mktemp)
   aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
-    --key "$probe_key" --body "$probe_body" --if-none-match '*' >/dev/null
+    --key "$probe_key" --body "$probe_body" --if-none-match '*' "${STATE_SSE_ARGS[@]}" >/dev/null
   if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
-    --key "$probe_key" --body "$probe_body" --if-none-match '*' >"$second_output" 2>&1; then
+    --key "$probe_key" --body "$probe_body" --if-none-match '*' "${STATE_SSE_ARGS[@]}" >"$second_output" 2>&1; then
     rg -q 'PreconditionFailed|412' "$second_output" && lock_safe=true
   fi
   mapfile -t probe_versions < <(aws "${STATE_AWS_ARGS[@]}" s3api list-object-versions \
@@ -332,7 +336,7 @@ verify_state_identity() {
   identity_file=$(mktemp)
 
   if aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
-      --key "$identity_key" "$identity_file" >/dev/null 2>&1; then
+      --key "$identity_key" "${STATE_SSE_ARGS[@]}" "$identity_file" >/dev/null 2>&1; then
     if ! jq -e --arg deployment_id "$deployment_id" \
         '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
       rm -f -- "$identity_file"
@@ -342,9 +346,9 @@ verify_state_identity() {
     jq -n --arg deployment_id "$deployment_id" \
       '{version: 1, deployment_id: $deployment_id}' > "$identity_file"
     if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
-        --key "$identity_key" --body "$identity_file" --if-none-match '*' >/dev/null 2>&1; then
+        --key "$identity_key" --body "$identity_file" --if-none-match '*' "${STATE_SSE_ARGS[@]}" >/dev/null 2>&1; then
       aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
-        --key "$identity_key" "$identity_file" >/dev/null
+        --key "$identity_key" "${STATE_SSE_ARGS[@]}" "$identity_file" >/dev/null
       if ! jq -e --arg deployment_id "$deployment_id" \
           '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
         rm -f -- "$identity_file"
@@ -361,7 +365,7 @@ verify_state_identity() {
 platform_state_initialized() {
   local platform=$1
   aws "${STATE_AWS_ARGS[@]}" s3api head-object --bucket "$STATE_S3_BUCKET" \
-    --key "${STATE_S3_KEY_PREFIX%/}/$platform.initialized" >/dev/null 2>&1
+    --key "${STATE_S3_KEY_PREFIX%/}/$platform.initialized" "${STATE_SSE_ARGS[@]}" >/dev/null 2>&1
 }
 
 mark_platform_state_initialized() {
@@ -371,7 +375,7 @@ mark_platform_state_initialized() {
   marker_file=$(mktemp)
   if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
       --key "${STATE_S3_KEY_PREFIX%/}/$platform.initialized" --body "$marker_file" \
-      --if-none-match '*' >/dev/null 2>&1; then
+      --if-none-match '*' "${STATE_SSE_ARGS[@]}" >/dev/null 2>&1; then
     rm -f -- "$marker_file"
     platform_state_initialized "$platform" || die "remote $platform state marker could not be created"
     return
@@ -450,6 +454,7 @@ validate_repo() {
   local ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
+  validate_cluster_cidrs
   ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
   load_deployment_id
   load_scale_set_records

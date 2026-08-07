@@ -14,7 +14,7 @@ Add each operator's public key to `config/authorized_keys`. Load a matching
 private key in the SSH agent, then:
 
 ```bash
-gh auth login
+gh auth login --scopes admin:org
 cp .env.example .env
 just validate
 ```
