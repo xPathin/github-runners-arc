@@ -66,7 +66,7 @@ case "$operation" in
   *) usage ;;
 esac
 
-for command in cmp curl gh jq nc openssl rg ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
+for command in cmp curl gh git jq nc openssl rg ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
 bootstrap_tools
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
@@ -366,7 +366,8 @@ verify_cluster "$inventory_file"
 load_control_repository
 smoke_workflow=arc-smoke-test.yml
 log "dispatching $smoke_workflow in $CONTROL_REPOSITORY"
-smoke_ref=$(gh repo view "$CONTROL_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)
+smoke_ref=$(git -C "$repo_root" branch --show-current)
+[[ -n "$smoke_ref" ]] || smoke_ref=$(gh repo view "$CONTROL_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)
 correlation_id=$(openssl rand -hex 12)
 run_title="ARC smoke test ($platform) $correlation_id"
 dispatch_error=$(mktemp)

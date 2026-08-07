@@ -5,7 +5,7 @@ machines; Ansible installs k3s; ARC creates one Docker runner pod per job.
 
 ## Use
 
-On a Linux x86_64 workstation, install `aws`, `bash`, `bws`, `curl`, `gh`,
+On a Linux x86_64 workstation, install `aws`, `bash`, `bws`, `curl`, `gh`, `git`,
 `jq`, `just`, `nc`, `openssl`,
 `python3` with venv support (`python3-venv` on Debian/Ubuntu), `rg`,
 `secret-tool`, `ssh`, and `unzip`, then:
