@@ -226,7 +226,9 @@ if [[ "$action" == destroy ]]; then
     render_inventory "$nodes_file" "$inventory_file"
     primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
     if ssh "${ssh_options[@]}" "root@$primary_host" \
-        'command -v kubectl >/dev/null && command -v helm >/dev/null && timeout 15 kubectl get --raw=/readyz >/dev/null' \
+        'command -v kubectl >/dev/null && command -v helm >/dev/null &&
+         timeout 15 kubectl get --raw=/readyz >/dev/null &&
+         kubectl get crd autoscalingrunnersets.actions.github.com >/dev/null 2>&1' \
         2>/dev/null; then
       drain_and_remove_scale_sets "$primary_host"
     else
