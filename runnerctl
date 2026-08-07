@@ -129,19 +129,35 @@ case "$STATE_BACKEND" in
     if [[ -f "$backend_file" ]] && ! cmp -s "$backend_file" "$backend_candidate"; then
       die "remote state location changed; migrate state explicitly before continuing"
     fi
-    mv "$backend_candidate" "$backend_file"
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
       migrate_state "$platform"
     else
       probe_state_backend
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
-    backend_args+=("-backend-config=$backend_file")
+    backend_args+=("-backend-config=$backend_candidate")
     ;;
   *) die "STATE_BACKEND must be local or s3" ;;
 esac
 
 "$tofu" -chdir="$work_dir" init -input=false "${backend_args[@]}"
+if [[ "$STATE_BACKEND" == s3 ]]; then
+  remote_state_check=$(mktemp)
+  if ! "$tofu" -chdir="$work_dir" state pull > "$remote_state_check"; then
+    rm -f -- "$remote_state_check"
+    die "remote state is missing or unreadable; verify the shared S3 configuration"
+  fi
+  if ! jq -e --arg platform "$platform" '
+      .lineage != null and
+      (.outputs.nodes.value | type) == "object" and
+      ([.outputs.nodes.value[]?.platform] | all(. == $platform))
+    ' "$remote_state_check" >/dev/null; then
+    rm -f -- "$remote_state_check"
+    die "remote state does not belong to the $platform runner platform"
+  fi
+  rm -f -- "$remote_state_check"
+  mv "$backend_candidate" "$backend_file"
+fi
 if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
   IFS=',' read -r -a imports <<< "$PROXMOX_ADOPT_IMPORTS"
   for import_record in "${imports[@]}"; do
@@ -182,7 +198,12 @@ if [[ "$action" == destroy ]]; then
       [[ $(jq 'length' "$nodes_file") -gt 0 ]]; then
     render_inventory "$nodes_file" "$inventory_file"
     primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
-    drain_and_remove_scale_sets "$primary_host"
+    if ssh "${ssh_options[@]}" "root@$primary_host" \
+        'command -v kubectl >/dev/null && timeout 15 kubectl get --raw=/readyz >/dev/null' 2>/dev/null; then
+      drain_and_remove_scale_sets "$primary_host"
+    else
+      log "cluster is unavailable; skipping runner drain during confirmed destroy"
+    fi
   fi
   "$tofu" -chdir="$work_dir" plan -destroy -input=false -var-file=environment.tfvars -out="$plan_file"
   "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"

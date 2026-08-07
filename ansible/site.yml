@@ -176,7 +176,7 @@
       when: >-
         first_server_config.changed or
         current_k3s.rc != 0 or
-        k3s_version not in current_k3s.stdout or
+        not current_k3s.stdout.startswith('k3s version ' ~ k3s_version ~ ' ') or
         not k3s_service.stat.exists
 
     - name: Ensure the first K3s server is running
@@ -267,7 +267,7 @@
       when: >-
         additional_server_config.changed or
         current_k3s.rc != 0 or
-        k3s_version not in current_k3s.stdout or
+        not current_k3s.stdout.startswith('k3s version ' ~ k3s_version ~ ' ') or
         not k3s_service.stat.exists
 
     - name: Ensure the additional K3s server is running
@@ -330,7 +330,7 @@
       when: >-
         agent_config.changed or
         current_k3s.rc != 0 or
-        k3s_version not in current_k3s.stdout or
+        not current_k3s.stdout.startswith('k3s version ' ~ k3s_version ~ ' ') or
         not k3s_agent_service.stat.exists
 
     - name: Ensure the K3s agent is running

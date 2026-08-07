@@ -105,6 +105,15 @@ variable "nodes" {
   }
 
   validation {
+    condition = alltrue([
+      for node in values(var.nodes) : node.adopted || (
+        can(cidrnetmask(node.cloud_init_ip)) && try(split("/", node.cloud_init_ip)[0] == node.internal_ip, false)
+      )
+    ])
+    error_message = "Every new node cloud_init_ip must be a static CIDR matching internal_ip."
+  }
+
+  validation {
     condition = (
       length(distinct([for node in values(var.nodes) : node.ansible_host])) == length(var.nodes) &&
       length(distinct([for node in values(var.nodes) : node.internal_ip])) == length(var.nodes)

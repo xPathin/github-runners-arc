@@ -263,7 +263,7 @@ migrate_state() {
   local state_dir="$repo_root/.state/$platform"
   local state_file="$state_dir/terraform.tfstate"
   local work_dir="$state_dir/state-migration"
-  local backend_config="$state_dir/backend.hcl"
+  local backend_config="$state_dir/backend.candidate.hcl"
   local remote_state remote_error remote_serial remote_resources local_lineage remote_lineage local_serial
 
   probe_state_backend
