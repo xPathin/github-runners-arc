@@ -42,11 +42,25 @@ REMOTE
 log "checking every configured runner scale set"
 for record in "${SCALE_SET_RECORDS[@]}"; do
   IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
-  ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-    "helm status '$scale_set' --namespace '$namespace' >/dev/null
-     kubectl get autoscalingrunnerset.actions.github.com '$scale_set' --namespace '$namespace' >/dev/null
-     kubectl wait --for=condition=Ready pod --namespace arc-systems \
-       --selector 'actions.github.com/scale-set-name=$scale_set' --timeout=120s"
+  ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- "$namespace" "$scale_set" <<'REMOTE'
+set -Eeuo pipefail
+namespace=$1
+scale_set=$2
+helm status "$scale_set" --namespace "$namespace" >/dev/null
+kubectl get autoscalingrunnerset.actions.github.com "$scale_set" --namespace "$namespace" >/dev/null
+for attempt in $(seq 1 60); do
+  if kubectl get pod --namespace arc-systems \
+    --selector "actions.github.com/scale-set-name=$scale_set" \
+    --output name | grep -q .; then
+    kubectl wait --for=condition=Ready pod --namespace arc-systems \
+      --selector "actions.github.com/scale-set-name=$scale_set" --timeout=120s
+    exit 0
+  fi
+  sleep 2
+done
+printf 'listener pod was not created for %s\n' "$scale_set" >&2
+exit 1
+REMOTE
 done
 
 log "checking network policy from the LAN"

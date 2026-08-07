@@ -82,9 +82,29 @@ for record in "${DEPLOY_RECORDS[@]}"; do
       --wait --timeout 5m
 done
 
+for record in "${DEPLOY_RECORDS[@]}"; do
+  IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
+  log "waiting for the listener for $scale_set"
+  ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- "$scale_set" <<'REMOTE'
+set -Eeuo pipefail
+scale_set=$1
+for attempt in $(seq 1 60); do
+  if kubectl get pod --namespace arc-systems \
+    --selector "actions.github.com/scale-set-name=$scale_set" \
+    --output name | grep -q .; then
+    kubectl wait --for=condition=Ready pod --namespace arc-systems \
+      --selector "actions.github.com/scale-set-name=$scale_set" --timeout=120s
+    exit 0
+  fi
+  sleep 2
+done
+printf 'listener pod was not created for %s\n' "$scale_set" >&2
+exit 1
+REMOTE
+done
+
 ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s <<'REMOTE'
 set -Eeuo pipefail
-kubectl wait --for=condition=Ready pod --all --namespace arc-systems --timeout=120s
 helm list -A
 kubectl get autoscalingrunnersets.actions.github.com -A
 kubectl get autoscalinglisteners.actions.github.com -A
