@@ -30,14 +30,11 @@ declare -a ALLOWED_ACCOUNT_LIST=()
 declare -a SCALE_SET_RECORDS=()
 
 load_control_repository() {
-  local visibility
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh
     CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
   fi
   [[ "$CONTROL_REPOSITORY" == */* ]] || die "CONTROL_REPOSITORY must be OWNER/REPOSITORY"
-  visibility=$(gh repo view "$CONTROL_REPOSITORY" --json visibility --jq .visibility)
-  [[ "$visibility" == PRIVATE ]] || die "CONTROL_REPOSITORY must be private"
   CONTROL_ACCOUNT=${CONTROL_REPOSITORY%%/*}
 }
 
