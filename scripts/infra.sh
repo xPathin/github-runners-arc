@@ -411,9 +411,22 @@ migrate_state() {
     fi
   fi
   rm -f -- "$remote_error"
+  local_lineage=$(jq -r .lineage "$state_file")
+  local_serial=$(jq -r .serial "$state_file")
+  remote_lineage=$(jq -r '.lineage // empty' "$remote_state")
   remote_serial=$(jq -r '.serial // 0' "$remote_state")
+  if [[ -n "$remote_lineage" && "$local_lineage" == "$remote_lineage" && \
+      "$local_serial" == "$remote_serial" ]]; then
+    touch "$state_dir/local-state-migrated"
+    rm -f -- "$remote_state"
+    log "completed prior state migration; local recovery copy retained at $state_file"
+    return
+  fi
   remote_resources=$(jq -r '[.resources[]?] | length' "$remote_state")
-  [[ "$remote_serial" -eq 0 && "$remote_resources" -eq 0 ]] || die "remote state is not empty"
+  if [[ "$remote_serial" -ne 0 || "$remote_resources" -ne 0 ]]; then
+    rm -f -- "$remote_state"
+    die "remote state is not empty"
+  fi
 
   rm -rf -- "$work_dir"
   mkdir -p "$work_dir"
@@ -422,9 +435,7 @@ migrate_state() {
   cp "$state_file" "$work_dir/terraform.tfstate"
   "$tofu" -chdir="$work_dir" init -input=false -migrate-state -force-copy -backend-config="$backend_config"
   "$tofu" -chdir="$work_dir" state pull > "$remote_state"
-  local_lineage=$(jq -r .lineage "$state_file")
   remote_lineage=$(jq -r .lineage "$remote_state")
-  local_serial=$(jq -r .serial "$state_file")
   remote_serial=$(jq -r .serial "$remote_state")
   [[ "$local_lineage" == "$remote_lineage" && "$local_serial" == "$remote_serial" ]] || \
     die "remote state verification failed; local state was retained"
@@ -439,6 +450,7 @@ validate_repo() {
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
   ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
+  load_scale_set_records
   "$tofu" fmt -check -recursive "$repo_root/terraform"
   for platform in proxmox hetzner; do
     "$tofu" -chdir="$repo_root/terraform/$platform" init -backend=false -input=false >/dev/null
@@ -454,5 +466,5 @@ validate_repo() {
     --glob '!secrets/**' 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' "$repo_root"; then
     die "private-key material found in source"
   fi
-  log "shell, OpenTofu, Ansible, and secret scans passed"
+  log "configuration, shell, OpenTofu, Ansible, and secret scans passed"
 }
