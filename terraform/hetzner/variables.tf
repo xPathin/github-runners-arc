@@ -16,6 +16,11 @@ variable "control_plane_count" {
 variable "worker_count" {
   type    = number
   default = 0
+
+  validation {
+    condition     = var.worker_count >= 0 && floor(var.worker_count) == var.worker_count
+    error_message = "worker_count must be a non-negative integer."
+  }
 }
 
 variable "location" {

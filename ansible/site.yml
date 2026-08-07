@@ -106,6 +106,25 @@
         group: root
         mode: "0700"
 
+    - name: Inspect existing K3s configuration
+      ansible.builtin.stat:
+        path: /etc/rancher/k3s/config.yaml
+      register: existing_k3s_config_file
+
+    - name: Read existing K3s configuration
+      ansible.builtin.slurp:
+        src: /etc/rancher/k3s/config.yaml
+      register: existing_k3s_config
+      when: existing_k3s_config_file.stat.exists
+
+    - name: Preserve initialized cluster networks
+      ansible.builtin.assert:
+        that:
+          - (existing_k3s_config.content | b64decode | from_yaml).get('cluster-cidr') == pod_cidr
+          - (existing_k3s_config.content | b64decode | from_yaml).get('service-cidr') == service_cidr
+        fail_msg: Changing POD_CIDR or SERVICE_CIDR requires rebuilding the cluster.
+      when: existing_k3s_config_file.stat.exists
+
     - name: Configure the first K3s server
       ansible.builtin.copy:
         dest: /etc/rancher/k3s/config.yaml

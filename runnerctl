@@ -234,12 +234,13 @@ done
 [[ -n "$run_id" ]] || die "dispatched smoke workflow did not appear"
 gh run watch "$run_id" --repo "$CONTROL_REPOSITORY" --exit-status --interval 3
 
+control_scale_set="arc-control-runners-$platform"
 current_runners=1
 for attempt in $(seq 1 60); do
   current_runners=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-    "kubectl get autoscalingrunnersets.actions.github.com -A -o json | jq '[.items[].status.currentRunners // 0] | add // 0'")
+    "kubectl get autoscalingrunnerset.actions.github.com '$control_scale_set' -n arc-control -o json | jq '.status.currentRunners // 0'")
   [[ "$current_runners" -eq 0 ]] && break
   sleep 2
 done
-[[ "$current_runners" -eq 0 ]] || die "runner scale sets did not return to zero"
+[[ "$current_runners" -eq 0 ]] || die "control runner scale set did not return to zero"
 log "$platform infrastructure, cluster, ARC, smoke test, and scale-to-zero passed"

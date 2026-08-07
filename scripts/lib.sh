@@ -276,9 +276,9 @@ verify_installation_permission() {
 
 install_scale_sets() {
   local record account target scope namespace scale_set registered_scale_set secret_name values_file installation_id
-  local values_name values_hash source_hash current_values_hash current_chart
+  local values_name
   local -a deploy_records=() desired_releases=()
-  for command in ssh scp curl jq openssl sha256sum; do need_command "$command"; done
+  for command in ssh scp curl jq openssl; do need_command "$command"; done
   load_app_credentials
   load_scale_set_records
   wait_for_ssh "$RUNNER_HOST" 10
@@ -296,18 +296,11 @@ install_scale_sets() {
     registered_scale_set="$scale_set-$platform"
     import_app_secret "$namespace" "$secret_name" "$installation_id"
     values_name=$(basename -- "$values_file")
-    source_hash=$(sha256sum "$values_file" | awk '{ print $1 }')
-    values_hash=$(printf '%s:%s:%s\n' "$source_hash" "$registered_scale_set" "$target" | sha256sum | awk '{ print $1 }')
     scp -q "$values_file" "$RUNNER_HOST:/root/arc/$values_name"
-    current_values_hash=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-      "kubectl get namespace '$namespace' -o json | jq -r '.metadata.annotations[\"github-runners-arc/values-sha256\"] // empty'")
-    current_chart=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-      "helm list -n '$namespace' -f '^${scale_set}$' -o json | jq -r '.[0].chart // empty'")
-    if [[ "$current_values_hash" != "$values_hash" || "$current_chart" != "gha-runner-scale-set-$ARC_CHART_VERSION" ]]; then
-      log "reconciling scale set $scale_set for $target"
-      ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
-        "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
-        "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
+    log "reconciling scale set $scale_set for $target"
+    ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
+      "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
+      "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
 set -Eeuo pipefail
 helm upgrade --install "$1" \
   oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
@@ -317,9 +310,6 @@ helm upgrade --install "$1" \
   --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
   --wait --timeout 5m
 REMOTE
-      ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-        "kubectl annotate namespace '$namespace' github-runners-arc/values-sha256='$values_hash' --overwrite" >/dev/null
-    fi
     desired_releases+=("$namespace/$scale_set")
   done
 
