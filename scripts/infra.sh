@@ -123,7 +123,7 @@ render_inventory() {
 
 verify_cluster() {
   local inventory_file=$1
-  local primary record name address role service scale_record account target scope namespace scale_set secret_name values_file public_allowed
+  local primary record name address role service scale_record account target scope namespace scale_set registered_scale_set secret_name values_file public_allowed
   local -a hosts=()
 
   load_scale_set_records
@@ -151,12 +151,17 @@ verify_cluster() {
 
   for scale_record in "${SCALE_SET_RECORDS[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$scale_record"
-    ssh "${ssh_options[@]}" "root@$primary" bash -s -- "$namespace" "$scale_set" <<'REMOTE'
+    registered_scale_set="$scale_set-$platform"
+    ssh "${ssh_options[@]}" "root@$primary" bash -s -- "$namespace" "$scale_set" "$registered_scale_set" <<'REMOTE'
 set -Eeuo pipefail
 helm status "$2" --namespace "$1" >/dev/null
-kubectl get autoscalingrunnerset.actions.github.com "$2" --namespace "$1" >/dev/null
+kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" >/dev/null
+for attempt in $(seq 1 60); do
+  [[ $(kubectl get pod --namespace arc-systems -l "actions.github.com/scale-set-name=$3" -o name | wc -l) -gt 0 ]] && break
+  sleep 2
+done
 kubectl wait --for=condition=Ready pod --namespace arc-systems \
-  --selector "actions.github.com/scale-set-name=$2" --timeout=120s
+  --selector "actions.github.com/scale-set-name=$3" --timeout=120s
 REMOTE
   done
 

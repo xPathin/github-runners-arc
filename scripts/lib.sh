@@ -264,8 +264,8 @@ verify_installation_permission() {
 }
 
 install_scale_sets() {
-  local record account target scope namespace scale_set secret_name values_file installation_id
-  local values_name values_hash current_values_hash current_chart
+  local record account target scope namespace scale_set registered_scale_set secret_name values_file installation_id
+  local values_name values_hash source_hash current_values_hash current_chart
   local -a deploy_records=() desired_releases=()
   for command in ssh scp curl jq openssl sha256sum; do need_command "$command"; done
   load_app_credentials
@@ -282,9 +282,11 @@ install_scale_sets() {
 
   for record in "${deploy_records[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
+    registered_scale_set="$scale_set-$platform"
     import_app_secret "$namespace" "$secret_name" "$installation_id"
     values_name=$(basename -- "$values_file")
-    values_hash=$(sha256sum "$values_file" | awk '{ print $1 }')
+    source_hash=$(sha256sum "$values_file" | awk '{ print $1 }')
+    values_hash=$(printf '%s:%s\n' "$source_hash" "$registered_scale_set" | sha256sum | awk '{ print $1 }')
     scp -q "$values_file" "$RUNNER_HOST:/root/arc/$values_name"
     current_values_hash=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
       "kubectl get namespace '$namespace' -o json | jq -r '.metadata.annotations[\"github-runners-arc/values-sha256\"] // empty'")
@@ -292,10 +294,17 @@ install_scale_sets() {
       "helm list -n '$namespace' -f '^${scale_set}$' -o json | jq -r '.[0].chart // empty'")
     if [[ "$current_values_hash" != "$values_hash" || "$current_chart" != "gha-runner-scale-set-$ARC_CHART_VERSION" ]]; then
       log "reconciling scale set $scale_set for $target"
-      ssh "${ssh_options[@]}" "$RUNNER_HOST" helm upgrade --install "$scale_set" \
-        oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
-        --version "$ARC_CHART_VERSION" --namespace "$namespace" \
-        --values "/root/arc/$values_name" --wait --timeout 5m
+      ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
+        "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
+        "$registered_scale_set" "arc-platform-$platform" <<'REMOTE'
+set -Eeuo pipefail
+helm upgrade --install "$1" \
+  oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+  --version "$2" --namespace "$3" --values "$4" \
+  --set-string "runnerScaleSetName=$5" \
+  --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
+  --wait --timeout 5m
+REMOTE
       ssh "${ssh_options[@]}" "$RUNNER_HOST" \
         "kubectl annotate namespace '$namespace' github-runners-arc/values-sha256='$values_hash' --overwrite" >/dev/null
     fi
@@ -318,11 +327,54 @@ REMOTE
 
   for record in "${deploy_records[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
-    ssh "${ssh_options[@]}" "$RUNNER_HOST" \
-      "kubectl wait --for=condition=Ready pod -n arc-systems \
-       --selector 'actions.github.com/scale-set-name=$scale_set' --timeout=120s"
+    registered_scale_set="$scale_set-$platform"
+    ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- "$registered_scale_set" <<'REMOTE'
+set -Eeuo pipefail
+for attempt in $(seq 1 60); do
+  [[ $(kubectl get pod -n arc-systems -l "actions.github.com/scale-set-name=$1" -o name | wc -l) -gt 0 ]] && break
+  sleep 2
+done
+kubectl wait --for=condition=Ready pod -n arc-systems \
+  --selector "actions.github.com/scale-set-name=$1" --timeout=120s
+REMOTE
   done
   log "allowlisted runner scale sets are registered"
+}
+
+drain_and_remove_scale_sets() {
+  local primary=$1 record account target scope namespace scale_set registered_scale_set secret_name values_file
+  local -a releases=()
+  load_scale_set_records
+  for record in "${SCALE_SET_RECORDS[@]}"; do
+    IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
+    registered_scale_set="$scale_set-$platform"
+    releases+=("$namespace|$scale_set|$registered_scale_set")
+  done
+
+  log "draining $platform runner scale sets"
+  ssh "${ssh_options[@]}" "root@$primary" bash -s -- "${releases[@]}" <<'REMOTE'
+set -Eeuo pipefail
+for record in "$@"; do
+  IFS='|' read -r namespace release registered_scale_set <<< "$record"
+  kubectl get autoscalingrunnerset.actions.github.com "$registered_scale_set" -n "$namespace" >/dev/null 2>&1 || continue
+  kubectl patch autoscalingrunnerset.actions.github.com "$registered_scale_set" -n "$namespace" \
+    --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
+done
+
+for attempt in $(seq 1 360); do
+  current=$(kubectl get autoscalingrunnersets.actions.github.com -A -o json | \
+    jq '[.items[].status.currentRunners // 0] | add // 0')
+  [[ "$current" -eq 0 ]] && break
+  sleep 5
+done
+[[ "$current" -eq 0 ]] || { echo 'runner jobs did not drain within 30 minutes' >&2; exit 1; }
+
+for record in "$@"; do
+  IFS='|' read -r namespace release registered_scale_set <<< "$record"
+  helm status "$release" -n "$namespace" >/dev/null 2>&1 || continue
+  helm uninstall "$release" -n "$namespace" --wait --timeout 5m
+done
+REMOTE
 }
 
 manage_installation() {

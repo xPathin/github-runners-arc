@@ -2,12 +2,22 @@ name: ARC smoke test
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Runner platform
+        required: true
+        type: choice
+        options:
+          - proxmox
+          - hetzner
 
 permissions: {}
 
 jobs:
   smoke:
-    runs-on: arc-xpathin-runners
+    runs-on:
+      - arc-xpathin-runners
+      - ${{ format('arc-platform-{0}', inputs.platform || 'proxmox') }}
     timeout-minutes: 10
     steps:
       - name: Verify the ephemeral runner
@@ -16,4 +26,9 @@ jobs:
           nproc
           free -h
           docker version
+          for attempt in 1 2 3; do
+            docker pull hello-world && break
+            [[ "$attempt" == 3 ]] && exit 1
+            sleep 5
+          done
           docker run --rm hello-world

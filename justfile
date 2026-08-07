@@ -9,10 +9,6 @@ setup platform:
 validate:
     ./runnerctl validate
 
-# Test remote-state versioning and locking
-state-probe:
-    ./runnerctl state-probe
-
-# Move a platform's local state to the configured remote backend
-state-migrate platform:
-    ./runnerctl state-migrate {{ quote(platform) }}
+# Drain runners and delete a platform
+destroy platform confirmation:
+    ./runnerctl destroy {{ quote(platform) }} {{ quote(confirmation) }}

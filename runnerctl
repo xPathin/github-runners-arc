@@ -16,9 +16,8 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   ./runnerctl --proxmox|--hetzner
+  ./runnerctl destroy --proxmox|--hetzner --confirm
   ./runnerctl validate
-  ./runnerctl state-probe
-  ./runnerctl state-migrate --proxmox|--hetzner
   ./runnerctl access status|suspend|resume|uninstall ACCOUNT [--confirm-uninstall]
 EOF
   exit 2
@@ -49,20 +48,17 @@ case "$operation" in
     manage_installation "$@"
     exit 0
     ;;
-  state-probe)
-    probe_state_backend
-    exit 0
-    ;;
-  state-migrate)
+  destroy)
     platform_flag=${2:-}
-    [[ "$platform_flag" == --proxmox || "$platform_flag" == --hetzner ]] || usage
+    confirmation=${3:-}
+    [[ "$platform_flag" == --proxmox || "$platform_flag" == --hetzner ]] && \
+      [[ "$confirmation" == --confirm ]] || usage
     platform=${platform_flag#--}
-    bootstrap_tools
-    migrate_state "$platform"
-    exit 0
+    action=destroy
     ;;
   --proxmox|--hetzner)
     platform=${operation#--}
+    action=setup
     ;;
   *) usage ;;
 esac
@@ -118,18 +114,19 @@ case "$STATE_BACKEND" in
   s3)
     require_remote_state_config
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
-      die "local state exists; run 'just state-migrate --$platform' first"
+      migrate_state "$platform"
+    else
+      probe_state_backend
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
     write_backend_config "$platform" "$state_dir/backend.hcl"
-    probe_state_backend
     backend_args+=("-backend-config=$state_dir/backend.hcl")
     ;;
   *) die "STATE_BACKEND must be local or s3" ;;
 esac
 
 "$tofu" -chdir="$work_dir" init -input=false "${backend_args[@]}"
-if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
+if [[ "$action" == setup && "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
   IFS=',' read -r -a imports <<< "$PROXMOX_ADOPT_IMPORTS"
   for import_record in "${imports[@]}"; do
     node_name=${import_record%%=*}
@@ -140,6 +137,19 @@ if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
       "$tofu" -chdir="$work_dir" import -input=false -var-file=environment.tfvars "$address" "$import_id"
     fi
   done
+fi
+
+if [[ "$action" == destroy ]]; then
+  if "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file" 2>/dev/null && \
+      [[ $(jq 'length' "$nodes_file") -gt 0 ]]; then
+    render_inventory "$nodes_file" "$inventory_file"
+    primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
+    drain_and_remove_scale_sets "$primary_host"
+  fi
+  "$tofu" -chdir="$work_dir" plan -destroy -input=false -var-file=environment.tfvars -out="$plan_file"
+  "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
+  log "$platform runner platform destroyed"
+  exit 0
 fi
 
 "$tofu" -chdir="$work_dir" plan -input=false -var-file=environment.tfvars -out="$plan_file"
@@ -171,9 +181,22 @@ install_scale_sets
 verify_cluster "$inventory_file"
 
 log "dispatching $SMOKE_WORKFLOW in $SMOKE_REPOSITORY"
+smoke_ref=$(gh repo view "$SMOKE_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)
 previous_run_id=$(gh run list --repo "$SMOKE_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
   --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref main
+dispatch_error=$(mktemp)
+if ! gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref "$smoke_ref" \
+    -f platform="$platform" 2>"$dispatch_error"; then
+  if rg -q 'Unexpected inputs.*platform' "$dispatch_error"; then
+    log "default-branch workflow predates platform targeting; using its Proxmox-compatible fallback"
+    gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref "$smoke_ref"
+  else
+    cat "$dispatch_error" >&2
+    rm -f -- "$dispatch_error"
+    exit 1
+  fi
+fi
+rm -f -- "$dispatch_error"
 run_id=
 for attempt in $(seq 1 30); do
   run_id=$(gh run list --repo "$SMOKE_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
