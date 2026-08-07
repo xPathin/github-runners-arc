@@ -329,6 +329,14 @@
         remote_src: true
       when: current_helm.rc != 0 or helm_version not in current_helm.stdout
 
+    - name: Create root's kubeconfig directory
+      ansible.builtin.file:
+        path: /root/.kube
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
     - name: Configure root's kubeconfig
       ansible.builtin.file:
         src: /etc/rancher/k3s/k3s.yaml

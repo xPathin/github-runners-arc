@@ -34,6 +34,7 @@ bootstrap_tools() {
 ensure_proxmox_token() {
   local credentials_file="$repo_root/secrets/proxmox.env"
   local token_json token_id token_value
+  install -d -m 0700 "$(dirname -- "$credentials_file")"
   [[ -s "$credentials_file" ]] && return 0
 
   log "creating a dedicated Proxmox API identity for managed runner VMs"

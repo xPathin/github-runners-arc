@@ -12,6 +12,9 @@ just setup --hetzner
 just validate
 ```
 
+Run only the setup command for the provider being managed. `validate` uses
+neither provider.
+
 To remove a platform after its jobs have drained:
 
 ```bash

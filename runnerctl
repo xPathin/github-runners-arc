@@ -111,6 +111,8 @@ cp "$terraform_dir"/*.tf "$terraform_dir/environment.tfvars" "$terraform_dir/.te
 backend_args=()
 case "$STATE_BACKEND" in
   local)
+    [[ ! -f "$state_dir/local-state-migrated" ]] || \
+      die "remote state is active for $platform; set STATE_BACKEND=s3"
     cp "$repo_root/terraform/backends/local.tf" "$work_dir/backend.tf"
     backend_args+=("-backend-config=path=$state_file")
     ;;
@@ -156,9 +158,16 @@ if [[ "$action" == destroy ]]; then
 fi
 
 "$tofu" -chdir="$work_dir" plan -input=false -var-file=environment.tfvars -out="$plan_file"
-replacement_count=$("$tofu" -chdir="$work_dir" show -json "$plan_file" | jq \
-  '[.resource_changes[]? | select((.change.actions | index("delete")) and (.change.actions | index("create")))] | length')
-[[ "$replacement_count" -eq 0 ]] || die "refusing $replacement_count machine replacement(s); inspect the saved plan"
+unsafe_change_count=$("$tofu" -chdir="$work_dir" show -json "$plan_file" | jq '
+  [.resource_changes[]? | select(
+    (.change.actions | index("delete")) and (
+      (.change.actions | index("create")) or
+      .type == "proxmox_virtual_environment_vm" or
+      .type == "hcloud_server"
+    )
+  )] | length')
+[[ "$unsafe_change_count" -eq 0 ]] || \
+  die "refusing $unsafe_change_count replacement or machine deletion change(s); inspect the saved plan"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
 "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
 render_inventory "$nodes_file" "$inventory_file"
@@ -190,14 +199,9 @@ previous_run_id=$(gh run list --repo "$SMOKE_REPOSITORY" --workflow "$SMOKE_WORK
 dispatch_error=$(mktemp)
 if ! gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref "$smoke_ref" \
     -f platform="$platform" 2>"$dispatch_error"; then
-  if rg -q 'Unexpected inputs.*platform' "$dispatch_error"; then
-    log "default-branch workflow predates platform targeting; using its Proxmox-compatible fallback"
-    gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref "$smoke_ref"
-  else
-    cat "$dispatch_error" >&2
-    rm -f -- "$dispatch_error"
-    exit 1
-  fi
+  cat "$dispatch_error" >&2
+  rm -f -- "$dispatch_error"
+  die "smoke workflow must support platform targeting"
 fi
 rm -f -- "$dispatch_error"
 run_id=
