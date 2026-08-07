@@ -8,7 +8,7 @@ the pod is deleted after the job.
 The normal command is:
 
 ```bash
-make setup
+just setup --proxmox
 ```
 
 It plans and applies infrastructure, configures k3s, reconciles GitHub access,
@@ -46,11 +46,17 @@ No inbound WAN forwarding is needed. ARC and job pods connect to GitHub over
 outbound HTTPS. Proxmox SSH stays on the private network; Hetzner SSH is limited
 to the IPv4 CIDRs in its `environment.tfvars`.
 
+Hetzner's Cloud Firewall filters public traffic but not traffic on its private
+Cloud Networks, so nftables enforces the node boundary there and provides the
+same policy on Proxmox. Every node receives the configured operator SSH key, but
+SSH sources are still restricted by `ssh_allowed_cidrs`; public SSH is not open
+to every address.
+
 ## Prerequisites
 
 On the operator workstation:
 
-- Linux with `bash`, `curl`, `gh`, `jq`, `openssl`, `ssh`, `ssh-add`, `aws`, and `secret-tool`
+- Linux with `bash`, `curl`, `gh`, `jq`, `just`, `openssl`, `ssh`, `ssh-add`, `aws`, and `secret-tool`
 - `gh auth status` succeeds for an account that administers the configured GitHub accounts
 - the key named `Primary SSH Key` is loaded in `ssh-agent`
 - key-only root SSH works to the Proxmox host for a Proxmox deployment
@@ -62,7 +68,7 @@ The repository bootstraps pinned OpenTofu and `ansible-core` under ignored
 Run static validation at any time:
 
 ```bash
-make validate
+just validate
 ```
 
 ## One-time GitHub App setup
@@ -119,7 +125,7 @@ unset BWS_ACCESS_TOKEN
 ```
 
 Copy the existing ignored local values into those Bitwarden fields once, then
-remove the local copies after confirming `make setup` succeeds. When
+remove the local copies after confirming `just setup --proxmox` succeeds. When
 `BWS_PROJECT_ID` is set, `runnerctl` reads the machine token from the keyring and
 injects project secrets automatically. When it is blank, ignored `secrets/` files
 are the bootstrap fallback.
@@ -142,7 +148,7 @@ operator's current public IPv4 `/32`. The reconciler refuses to apply the exampl
 address. Set `HCLOUD_TOKEN` in Bitwarden, then run:
 
 ```bash
-make setup PLATFORM=hetzner
+just setup --hetzner
 ```
 
 That path is statically validated but cannot be live-applied without a billable
@@ -189,7 +195,7 @@ Concrete Hetzner setup:
 2. Store the access and secret keys in Bitwarden under the names above.
 3. Set `STATE_BACKEND=s3`, the bucket name, location (`nbg1`, `fsn1`, or `hel1`),
    endpoint, and SSE-C settings in `config/state.env`; examples are in that file.
-4. Run `make state-probe`. It enables versioning when supported, verifies
+4. Run `just state-probe`. It enables versioning when supported, verifies
    it, tests atomic locking, and removes its temporary object.
 
 Cloudflare R2 supports the conditional write used for locking and encrypts objects,
@@ -200,7 +206,7 @@ After filling `config/state.env`, test the actual provider rather than assuming
 S3 compatibility:
 
 ```bash
-make state-probe
+just state-probe
 ```
 
 The probe verifies versioning and attempts two conditional creates for the same
@@ -210,7 +216,7 @@ precondition failure, then removes the probe object.
 For this existing local state, migrate once:
 
 ```bash
-make state-migrate
+just state-migrate --proxmox
 ```
 
 Migration refuses a non-empty remote state, verifies lineage and serial after the
@@ -222,7 +228,7 @@ for S3 from the start do not need migration.
 Reconcile everything and run the end-to-end test:
 
 ```bash
-make setup
+just setup --proxmox
 ```
 
 Use a runner in another repository:
@@ -254,7 +260,7 @@ gh run list --repo xPathin/github-runners-arc --workflow arc-smoke-test.yml
 
 Pinned k3s, Helm, ARC, OpenTofu, Ansible, and provider versions are in
 `versions.env` and the committed provider lock files. Upgrade them deliberately,
-then run `make validate` and a complete reconcile.
+then run `just validate` and a complete reconcile.
 
 ## Security boundary
 
@@ -274,5 +280,6 @@ Official references:
 - [GitHub Actions Runner Controller](https://docs.github.com/en/actions/concepts/runners/actions-runner-controller)
 - [ARC GitHub App authentication](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/authenticate-to-the-api)
 - [K3s embedded-etcd HA](https://docs.k3s.io/datastore/ha-embedded)
+- [Hetzner Cloud Firewall behavior](https://docs.hetzner.com/cloud/firewalls/faq/)
 - [OpenTofu S3 backend](https://opentofu.org/docs/language/settings/backends/s3/)
 - [OpenTofu state backends](https://opentofu.org/docs/language/state/backends/)

@@ -15,16 +15,16 @@ source "$repo_root/scripts/infra.sh"
 usage() {
   cat >&2 <<'EOF'
 usage:
-  ./runnerctl proxmox|hetzner
+  ./runnerctl --proxmox|--hetzner
   ./runnerctl validate
   ./runnerctl state-probe
-  ./runnerctl state-migrate proxmox|hetzner
+  ./runnerctl state-migrate --proxmox|--hetzner
   ./runnerctl access status|suspend|resume|uninstall ACCOUNT [--confirm-uninstall]
 EOF
   exit 2
 }
 
-operation=${1:-proxmox}
+operation=${1:-}
 if [[ "$operation" == validate ]]; then
   bootstrap_tools
   validate_repo
@@ -54,14 +54,15 @@ case "$operation" in
     exit 0
     ;;
   state-migrate)
-    platform=${2:-}
-    [[ "$platform" == proxmox || "$platform" == hetzner ]] || usage
+    platform_flag=${2:-}
+    [[ "$platform_flag" == --proxmox || "$platform_flag" == --hetzner ]] || usage
+    platform=${platform_flag#--}
     bootstrap_tools
     migrate_state "$platform"
     exit 0
     ;;
-  proxmox|hetzner)
-    platform=$operation
+  --proxmox|--hetzner)
+    platform=${operation#--}
     ;;
   *) usage ;;
 esac
@@ -117,7 +118,7 @@ case "$STATE_BACKEND" in
   s3)
     require_remote_state_config
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
-      die "local state exists; run './runnerctl state-migrate $platform' first"
+      die "local state exists; run 'just state-migrate --$platform' first"
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
     write_backend_config "$platform" "$state_dir/backend.hcl"
