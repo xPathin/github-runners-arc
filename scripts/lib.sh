@@ -87,7 +87,7 @@ canonical_allowed_account() {
 }
 
 load_scale_set_records() {
-  local values_file profile github_url target account normalized scale_set secret_name scope
+  local values_file profile github_url target account normalized scale_set secret_name scope runner_group
   local allowed_account
   local -A configured_accounts=()
   local -A configured_targets=()
@@ -116,6 +116,15 @@ load_scale_set_records() {
     profile=${profile#values-}
     profile=${profile%.yaml}
     [[ "$profile" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "invalid scale-set profile: $profile"
+    [[ "$profile" != systems ]] || die "reserved scale-set profile: $profile"
+
+    runner_group=$(awk '$1 == "runnerGroup:" { print $2 }' "$values_file")
+    if [[ "$scope" == organization ]]; then
+      [[ "$runner_group" == "$RUNNER_GROUP" ]] || \
+        die "$values_file must use hardened runner group $RUNNER_GROUP"
+    else
+      [[ -z "$runner_group" ]] || die "$values_file cannot set a runner group for a repository"
+    fi
 
     if ! canonical_allowed_account "$account" >/dev/null; then
       die "$values_file targets $account, which is not in ALLOWED_ACCOUNTS"

@@ -144,12 +144,14 @@ case "$STATE_BACKEND" in
       die "remote state location changed; migrate state explicitly before continuing"
     fi
     probe_state_backend
-    allow_identity_create=false
+    pending_local_state=false
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
-      allow_identity_create=true
+      platform_state_file_is_valid "$state_file" "$platform" || \
+        die "Local state does not belong to the $platform runner platform"
+      pending_local_state=true
     fi
-    verify_state_identity "$allow_identity_create"
-    if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
+    verify_state_identity "$pending_local_state"
+    if [[ "$pending_local_state" == true ]]; then
       migrate_state "$platform"
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
@@ -172,15 +174,15 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
       die "remote state is unreadable"
     fi
   fi
-  if [[ "$remote_state_exists" == true ]] && ! jq -e \
-      --arg platform "$platform" --arg deployment_id "$DEPLOYMENT_ID" '
-      .lineage != null and
-      .outputs.deployment_id.value == $deployment_id and
-      (.outputs.nodes.value | type) == "object" and
-      ([.outputs.nodes.value[]?.platform] | all(. == $platform))
-    ' "$remote_state_check" >/dev/null; then
-    rm -f -- "$remote_state_check" "$remote_state_error"
-    die "remote state does not belong to the $platform runner platform"
+  if [[ "$remote_state_exists" == true ]]; then
+    if ! platform_state_file_is_valid "$remote_state_check" "$platform"; then
+      rm -f -- "$remote_state_check" "$remote_state_error"
+      die "Remote state does not belong to the $platform runner platform"
+    fi
+    mark_platform_state_initialized "$platform"
+  else
+    platform_state_initialized "$platform" && \
+      die "remote $platform state is missing; restore its versioned object before continuing"
   fi
   rm -f -- "$remote_state_check" "$remote_state_error"
   mv "$backend_candidate" "$backend_file"
@@ -299,6 +301,16 @@ topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
 [[ "$topology_change_count" -eq 0 ]] || \
   die "refusing $topology_change_count existing node role, primary, or address change(s)"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
+if [[ "$STATE_BACKEND" == s3 ]]; then
+  remote_state_check=$(mktemp)
+  "$tofu" -chdir="$work_dir" state pull > "$remote_state_check"
+  if ! platform_state_file_is_valid "$remote_state_check" "$platform"; then
+    rm -f -- "$remote_state_check"
+    die "Remote state does not belong to the $platform runner platform"
+  fi
+  mark_platform_state_initialized "$platform"
+  rm -f -- "$remote_state_check"
+fi
 "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
 render_inventory "$nodes_file" "$inventory_file"
 
@@ -314,7 +326,7 @@ for address in "${ssh_hosts[@]}"; do
   [[ "$ready" == true ]] || die "SSH did not become ready: $address"
 done
 
-ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" \
+ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" ANSIBLE_SSH_ARGS="${ssh_options[*]}" \
   "$ansible_playbook" -i "$inventory_file" "$repo_root/ansible/site.yml"
 primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
 export RUNNER_HOST="root@$primary_host"

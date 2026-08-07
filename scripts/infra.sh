@@ -259,6 +259,18 @@ probe_state_backend() {
   log "remote state versioning and atomic locking passed"
 }
 
+platform_state_file_is_valid() {
+  local state_file=$1
+  local platform=$2
+
+  jq -e --arg platform "$platform" --arg deployment_id "$DEPLOYMENT_ID" '
+    .lineage != null and
+    .outputs.deployment_id.value == $deployment_id and
+    (.outputs.nodes.value | type) == "object" and
+    ([.outputs.nodes.value[]?.platform] | all(. == $platform))
+  ' "$state_file" >/dev/null
+}
+
 verify_state_identity() {
   local allow_create=$1
   local identity_key="${STATE_S3_KEY_PREFIX%/}/identity.json"
@@ -292,6 +304,27 @@ verify_state_identity() {
   rm -f -- "$identity_file"
 }
 
+platform_state_initialized() {
+  local platform=$1
+  aws "${STATE_AWS_ARGS[@]}" s3api head-object --bucket "$STATE_S3_BUCKET" \
+    --key "${STATE_S3_KEY_PREFIX%/}/$platform.initialized" >/dev/null 2>&1
+}
+
+mark_platform_state_initialized() {
+  local platform=$1
+  local marker_file
+  platform_state_initialized "$platform" && return
+  marker_file=$(mktemp)
+  if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
+      --key "${STATE_S3_KEY_PREFIX%/}/$platform.initialized" --body "$marker_file" \
+      --if-none-match '*' >/dev/null 2>&1; then
+    rm -f -- "$marker_file"
+    platform_state_initialized "$platform" || die "remote $platform state marker could not be created"
+    return
+  fi
+  rm -f -- "$marker_file"
+}
+
 migrate_state() {
   local platform=$1
   local tofu="$repo_root/.tools/bin/tofu"
@@ -303,6 +336,8 @@ migrate_state() {
   local remote_state remote_error remote_serial remote_resources local_lineage remote_lineage local_serial
 
   [[ -s "$state_file" ]] || die "local state does not exist: $state_file"
+  platform_state_file_is_valid "$state_file" "$platform" || \
+    die "Local state does not belong to the $platform runner platform"
   mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
   export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
   write_backend_config "$platform" "$backend_config"

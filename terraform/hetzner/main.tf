@@ -126,6 +126,6 @@ resource "hcloud_server" "node" {
   })
 
   lifecycle {
-    ignore_changes = [ssh_keys]
+    ignore_changes = [ssh_keys, user_data]
   }
 }
