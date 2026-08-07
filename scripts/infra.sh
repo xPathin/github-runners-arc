@@ -204,6 +204,8 @@ helm status "$2" --namespace "$1" >/dev/null
 kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" >/dev/null
 test "$(kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" -o json | \
   jq -r '.spec.template.spec.containers[] | select(.name == "runner").image')" = "$4"
+test "$(kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" -o json | \
+  jq -c '.spec.template.spec.containers[] | select(.name == "runner").command')" = '["/home/runner/run.sh"]'
 for attempt in $(seq 1 60); do
   [[ $(kubectl get pod --namespace arc-systems -l "actions.github.com/scale-set-name=$3" -o name | wc -l) -gt 0 ]] && break
   sleep 2

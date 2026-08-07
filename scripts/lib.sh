@@ -440,6 +440,7 @@ helm upgrade --install "$1" \
   --set-string "githubConfigUrl=$7" \
   --set-string "template.spec.containers[0].name=runner" \
   --set-string "template.spec.containers[0].image=$8" \
+  --set-json 'template.spec.containers[0].command=["/home/runner/run.sh"]' \
   --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
   --wait --timeout 5m
 REMOTE
