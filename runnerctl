@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+environment_file="$repo_root/.env"
+[[ -f "$environment_file" ]] || {
+  printf 'copy .env.example to .env first\n' >&2
+  exit 1
+}
+set -a
+# shellcheck source=.env
+source "$environment_file"
+set +a
 # shellcheck source=scripts/lib.sh
 source "$repo_root/scripts/lib.sh"
-# shellcheck source=config/cluster.env
-source "$repo_root/config/cluster.env"
-# shellcheck source=config/state.env
-source "$repo_root/config/state.env"
-# shellcheck source=config/secrets.env
-source "$repo_root/config/secrets.env"
 # shellcheck source=scripts/infra.sh
 source "$repo_root/scripts/infra.sh"
 

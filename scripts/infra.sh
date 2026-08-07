@@ -181,7 +181,7 @@ state_aws_args() {
 }
 
 require_remote_state_config() {
-  [[ "$STATE_BACKEND" == s3 ]] || die "set STATE_BACKEND=s3 in config/state.env"
+  [[ "$STATE_BACKEND" == s3 ]] || die "set STATE_BACKEND=s3 in .env"
   : "${STATE_S3_BUCKET:?STATE_S3_BUCKET is required}"
   : "${STATE_S3_REGION:?STATE_S3_REGION is required}"
   : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID must be injected at runtime}"

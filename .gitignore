@@ -1,10 +1,5 @@
-# GitHub App credentials and local deployment overrides
-secrets/*
-!secrets/README.md
-!secrets/apps.env.example
-!secrets/proxmox.env.example
-!secrets/hetzner.env.example
 .env
+secrets/
 *.pem
 *.key
 

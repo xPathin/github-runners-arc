@@ -51,6 +51,7 @@ Authenticate GitHub and load the operator key:
 ```bash
 gh auth login
 ssh-add
+cp .env.example .env
 ```
 
 The repository bootstraps pinned OpenTofu and Ansible versions under ignored
@@ -72,10 +73,10 @@ This is already complete for the current installation. For a fresh installation:
 8. Generate one private key under **Private keys**.
 9. Install the App in `CargoClaimSolutions`, `ensombl`, and `xPathin`. For
    `xPathin`, grant only the private `github-runners-arc` repository.
-10. Put the App ID in `config/deployment.env` as `GITHUB_APP_ID`.
+10. Put the App ID in `.env` as `GITHUB_APP_ID`.
 
 Installation IDs are discovered automatically. `ALLOWED_ACCOUNTS` in
-`config/deployment.env` is the allowlist.
+`.env` is the allowlist.
 
 ## 3. Create the Bitwarden project
 
@@ -106,11 +107,7 @@ printf '%s' "$BWS_ACCESS_TOKEN" | secret-tool store \
 unset BWS_ACCESS_TOKEN
 ```
 
-Put the non-secret Bitwarden project UUID in `config/secrets.env`:
-
-```bash
-BWS_PROJECT_ID=00000000-0000-0000-0000-000000000000
-```
+Set `BWS_PROJECT_ID` in `.env` to the Bitwarden project UUID.
 
 After initial population, the machine account only needs read access.
 
@@ -124,7 +121,7 @@ In Hetzner Console:
 4. Create Object Storage credentials named `github-runners-state`.
 5. Store those credentials in Bitwarden under the exact `AWS_*` names above.
 
-Set `config/state.env` for the bucket location. For Nuremberg:
+Set `.env` for the bucket location. For Nuremberg:
 
 ```bash
 STATE_BACKEND=s3

@@ -4,10 +4,8 @@ set -Eeuo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-# shellcheck source=../versions.env
-source "$repo_root/versions.env"
-# shellcheck source=../config/deployment.env
-source "$repo_root/config/deployment.env"
+# shellcheck source=../versions.sh
+source "$repo_root/versions.sh"
 
 ssh_options=(
   -o BatchMode=yes
