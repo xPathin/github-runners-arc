@@ -37,6 +37,21 @@ load_deployment_id() {
     die "config/deployment-id must contain a UUID"
 }
 
+validate_cluster_cidrs() {
+  local name cidr address prefix octet
+  local -a octets=()
+  for name in POD_CIDR SERVICE_CIDR; do
+    cidr=${!name:-}
+    [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || \
+      die "$name must be an IPv4 CIDR"
+    address=${cidr%/*}
+    prefix=${cidr#*/}
+    IFS=. read -r -a octets <<< "$address"
+    for octet in "${octets[@]}"; do ((10#$octet <= 255)) || die "$name must be an IPv4 CIDR"; done
+    ((prefix <= 32)) || die "$name must be an IPv4 CIDR"
+  done
+}
+
 load_control_repository() {
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh

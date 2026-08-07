@@ -14,6 +14,7 @@ set +a
 source "$repo_root/scripts/lib.sh"
 # shellcheck source=scripts/infra.sh
 source "$repo_root/scripts/infra.sh"
+validate_cluster_cidrs
 
 usage() {
   cat >&2 <<'EOF'
@@ -139,6 +140,10 @@ case "$STATE_BACKEND" in
   local)
     [[ ! -f "$state_dir/local-state-migrated" ]] || \
       die "remote state is active for $platform; set STATE_BACKEND=s3"
+    if [[ -s "$state_file" ]] && ! platform_state_file_is_valid "$state_file" "$platform" && \
+        ! platform_state_file_is_destroyed "$state_file"; then
+      die "Local state does not belong to the $platform runner platform"
+    fi
     cp "$repo_root/terraform/backends/local.tf" "$work_dir/backend.tf"
     backend_args+=("-backend-config=path=$state_file")
     ;;
@@ -313,8 +318,11 @@ topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
   ([.resource_changes[]? | select(
     .type == "proxmox_virtual_environment_vm" and
     .change.before != null and
-    ((.change.before.network_device[0].bridge // "") != (.change.after.network_device[0].bridge // ""))
-  )] | length) as $bridge_changes |
+    (
+      .change.before.network_device != .change.after.network_device or
+      .change.before.initialization[0].ip_config != .change.after.initialization[0].ip_config
+    )
+  )] | length) as $network_changes |
   (($current[0] // {}) | to_entries | map(select(.value.role == "server") | .key) | sort | .[0]) as $legacy_primary |
   ([($current[0] // {}) | to_entries[] |
     . as $node |
@@ -325,7 +333,7 @@ topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
       (if ($node.value | has("primary")) then $node.value.primary else $node.key == $legacy_primary end) !=
         ($planned[$node.key].primary // false)
     ))
-  ] | length) + $bridge_changes' "$plan_json")
+  ] | length) + $network_changes' "$plan_json")
 [[ "$topology_change_count" -eq 0 ]] || \
   die "refusing $topology_change_count existing node role, primary, address, or bridge change(s)"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
