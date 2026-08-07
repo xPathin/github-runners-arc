@@ -104,8 +104,9 @@ if [[ "$action" == setup ]]; then
   [[ "$matching_key" == true ]] || die "SSH agent has no private key matching config/authorized_keys"
 fi
 export TF_VAR_ssh_public_keys
-: "${DEPLOYMENT_ID:?Set DEPLOYMENT_ID from .env.example}"
-export TF_VAR_deployment_id="$DEPLOYMENT_ID"
+: "${STATE_S3_KEY_PREFIX:?Set STATE_S3_KEY_PREFIX from .env.example}"
+deployment_id=${STATE_S3_KEY_PREFIX%/}
+export TF_VAR_deployment_id="$deployment_id"
 if [[ "$action" == setup ]]; then
   preflight_github
 fi
@@ -201,27 +202,19 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
   rm -f -- "$remote_state_check" "$remote_state_error"
   mv "$backend_candidate" "$backend_file"
 fi
-if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
-  IFS=',' read -r -a imports <<< "$PROXMOX_ADOPT_IMPORTS"
-  for import_record in "${imports[@]}"; do
-    [[ "$import_record" == *=* ]] || die "invalid PROXMOX_ADOPT_IMPORTS record: $import_record"
-    node_name=${import_record%%=*}
-    import_id=${import_record#*=}
+if [[ "$platform" == proxmox ]]; then
+  configured_node=$(printf '%s\n' 'var.proxmox_node_name' | \
+    "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
+  [[ "$configured_node" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid Proxmox node name: $configured_node"
+  proxmox_nodes_json=$(printf '%s\n' 'jsonencode(var.nodes)' | \
+    "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
+  while IFS=$'\t' read -r node_name import_vm_id; do
     [[ "$node_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || \
       die "invalid adopted node name: $node_name"
-    [[ "$import_id" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*)/([0-9]+)$ ]] || \
-      die "invalid Proxmox import ID: $import_id"
-    import_node=${BASH_REMATCH[1]}
-    import_vm_id=${BASH_REMATCH[2]}
+    import_id="$configured_node/$import_vm_id"
     address="proxmox_virtual_environment_vm.node[\"$node_name\"]"
     if ! "$tofu" -chdir="$work_dir" state show "$address" >/dev/null 2>&1; then
-      configured_node=$(printf '%s\n' 'var.proxmox_node_name' | \
-        "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
-      configured_vm_id=$(printf 'var.nodes[%s].vm_id\n' "$(jq -Rn --arg node "$node_name" '$node')" | \
-        "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
-      [[ "$import_node" == "$configured_node" && "$import_vm_id" == "$configured_vm_id" ]] || \
-        die "adoption target $import_id does not match configured node $node_name"
-      remote_vm_record=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- "$import_node" "$import_vm_id" <<'REMOTE'
+      remote_vm_record=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- "$configured_node" "$import_vm_id" <<'REMOTE'
 set -Eeuo pipefail
 pvesh get /cluster/resources --type vm --output-format json | jq -r \
   --arg node "$1" --argjson vm_id "$2" \
@@ -230,10 +223,6 @@ REMOTE
       )
       if [[ -z "$remote_vm_record" ]]; then
         if [[ "$action" == setup ]]; then
-          if [[ -z "${proxmox_nodes_json:-}" ]]; then
-            proxmox_nodes_json=$(printf '%s\n' 'jsonencode(var.nodes)' | \
-              "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
-          fi
           proxmox_nodes_json=$(jq -c --arg node "$node_name" \
             '.[$node].adopted = false' <<< "$proxmox_nodes_json")
           terraform_var_args=(-var-file=environment.tfvars "-var=nodes=$proxmox_nodes_json")
@@ -251,7 +240,8 @@ REMOTE
         "$tofu" -chdir="$work_dir" import -input=false -var-file=environment.tfvars "$address" "$import_id"
       fi
     fi
-  done
+  done < <(jq -r 'to_entries[] | select(.value.adopted) | [.key, (.value.vm_id | tostring)] | @tsv' \
+    <<< "$proxmox_nodes_json")
 fi
 
 if [[ "$action" == destroy ]]; then
@@ -301,7 +291,7 @@ if [[ "$platform" == proxmox ]]; then
       ($nodes[.index].adopted // false)
     )] | length' "$plan_json")
   [[ "$unimported_adopted_count" -eq 0 ]] || \
-    die "refusing $unimported_adopted_count unimported adopted node(s); update PROXMOX_ADOPT_IMPORTS"
+    die "refusing $unimported_adopted_count unresolved adopted node(s)"
 fi
 if ! "$tofu" -chdir="$work_dir" output -json nodes > "$current_nodes_file" 2>/dev/null; then
   printf '%s\n' '{}' > "$current_nodes_file"
@@ -374,12 +364,13 @@ install_scale_sets
 verify_cluster "$inventory_file"
 
 load_control_repository
-log "dispatching $SMOKE_WORKFLOW in $CONTROL_REPOSITORY"
+smoke_workflow=arc-smoke-test.yml
+log "dispatching $smoke_workflow in $CONTROL_REPOSITORY"
 smoke_ref=$(gh repo view "$CONTROL_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)
 correlation_id=$(openssl rand -hex 12)
 run_title="ARC smoke test ($platform) $correlation_id"
 dispatch_error=$(mktemp)
-if ! gh workflow run "$SMOKE_WORKFLOW" --repo "$CONTROL_REPOSITORY" --ref "$smoke_ref" \
+if ! gh workflow run "$smoke_workflow" --repo "$CONTROL_REPOSITORY" --ref "$smoke_ref" \
     -f platform="$platform" -f correlation_id="$correlation_id" 2>"$dispatch_error"; then
   cat "$dispatch_error" >&2
   rm -f -- "$dispatch_error"
@@ -388,7 +379,7 @@ fi
 rm -f -- "$dispatch_error"
 run_id=
 for attempt in $(seq 1 30); do
-  run_id=$(gh run list --repo "$CONTROL_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
+  run_id=$(gh run list --repo "$CONTROL_REPOSITORY" --workflow "$smoke_workflow" \
     --event workflow_dispatch --limit 100 --json databaseId,displayTitle | \
     jq -r --arg title "$run_title" '.[] | select(.displayTitle == $title) | .databaseId')
   [[ -n "$run_id" ]] && break

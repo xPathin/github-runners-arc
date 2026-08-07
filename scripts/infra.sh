@@ -221,8 +221,8 @@ REMOTE
   for account in "${ALLOWED_ACCOUNT_LIST[@]}"; do
     [[ $(gh api "/users/$account" --jq .type) == Organization ]] || continue
     public_allowed=$(gh api --paginate --slurp "/orgs/$account/actions/runner-groups?per_page=100" \
-      --jq ".[].runner_groups[] | select(.name == \"$RUNNER_GROUP\") | .allows_public_repositories")
-    [[ "$public_allowed" == false ]] || die "$account/$RUNNER_GROUP allows public repositories"
+      --jq ".[].runner_groups[] | select(.name == \"$hardened_runner_group\") | .allows_public_repositories")
+    [[ "$public_allowed" == false ]] || die "$account/$hardened_runner_group allows public repositories"
   done
   log "nodes, ARC listeners, and GitHub policies passed"
 }
@@ -234,7 +234,7 @@ state_aws_args() {
 
 require_remote_state_config() {
   [[ "$STATE_BACKEND" == s3 ]] || die "set STATE_BACKEND=s3 in .env"
-  : "${DEPLOYMENT_ID:?DEPLOYMENT_ID is required}"
+  : "${deployment_id:?state identity is required}"
   : "${STATE_S3_BUCKET:?STATE_S3_BUCKET is required}"
   : "${STATE_S3_REGION:?STATE_S3_REGION is required}"
   : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID must be injected at runtime}"
@@ -309,7 +309,7 @@ platform_state_file_is_valid() {
   local state_file=$1
   local platform=$2
 
-  jq -e --arg platform "$platform" --arg deployment_id "$DEPLOYMENT_ID" '
+  jq -e --arg platform "$platform" --arg deployment_id "$deployment_id" '
     .lineage != null and
     .outputs.deployment_id.value == $deployment_id and
     (.outputs.nodes.value | type) == "object" and
@@ -333,22 +333,22 @@ verify_state_identity() {
 
   if aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
       --key "$identity_key" "$identity_file" >/dev/null 2>&1; then
-    if ! jq -e --arg deployment_id "$DEPLOYMENT_ID" \
+    if ! jq -e --arg deployment_id "$deployment_id" \
         '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
       rm -f -- "$identity_file"
-      die "remote state identity does not match DEPLOYMENT_ID"
+      die "remote state identity does not match STATE_S3_KEY_PREFIX"
     fi
   elif [[ "$allow_create" == true ]]; then
-    jq -n --arg deployment_id "$DEPLOYMENT_ID" \
+    jq -n --arg deployment_id "$deployment_id" \
       '{version: 1, deployment_id: $deployment_id}' > "$identity_file"
     if ! aws "${STATE_AWS_ARGS[@]}" s3api put-object --bucket "$STATE_S3_BUCKET" \
         --key "$identity_key" --body "$identity_file" --if-none-match '*' >/dev/null 2>&1; then
       aws "${STATE_AWS_ARGS[@]}" s3api get-object --bucket "$STATE_S3_BUCKET" \
         --key "$identity_key" "$identity_file" >/dev/null
-      if ! jq -e --arg deployment_id "$DEPLOYMENT_ID" \
+      if ! jq -e --arg deployment_id "$deployment_id" \
           '.version == 1 and .deployment_id == $deployment_id' "$identity_file" >/dev/null; then
         rm -f -- "$identity_file"
-        die "remote state identity does not match DEPLOYMENT_ID"
+        die "remote state identity does not match STATE_S3_KEY_PREFIX"
       fi
     fi
   else

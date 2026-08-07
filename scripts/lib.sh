@@ -29,6 +29,7 @@ need_command() {
 declare -a ALLOWED_ACCOUNT_LIST=()
 declare -a SCALE_SET_RECORDS=()
 declare -a VERIFIED_SCALE_SET_RECORDS=()
+hardened_runner_group=private-runners
 
 load_control_repository() {
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
@@ -121,8 +122,8 @@ load_scale_set_records() {
 
     runner_group=$(awk '$1 == "runnerGroup:" { print $2 }' "$values_file")
     if [[ "$scope" == organization ]]; then
-      [[ "$runner_group" == "$RUNNER_GROUP" ]] || \
-        die "$values_file must use hardened runner group $RUNNER_GROUP"
+      [[ "$runner_group" == "$hardened_runner_group" ]] || \
+        die "$values_file must use hardened runner group $hardened_runner_group"
     else
       [[ -z "$runner_group" ]] || die "$values_file cannot set a runner group for a repository"
     fi
@@ -287,16 +288,16 @@ configure_github() {
     fi
     organization=$account
     group_id=$(gh api --paginate --slurp "/orgs/$organization/actions/runner-groups?per_page=100" \
-      --jq ".[].runner_groups[] | select(.name == \"$RUNNER_GROUP\") | .id" | head -n1)
+      --jq ".[].runner_groups[] | select(.name == \"$hardened_runner_group\") | .id" | head -n1)
     if [[ -z "$group_id" ]]; then
-      log "creating $organization/$RUNNER_GROUP"
+      log "creating $organization/$hardened_runner_group"
       gh api --method POST "/orgs/$organization/actions/runner-groups" \
-        --raw-field name="$RUNNER_GROUP" --raw-field visibility=all \
+        --raw-field name="$hardened_runner_group" --raw-field visibility=all \
         -F allows_public_repositories=false >/dev/null
     else
-      log "reconciling $organization/$RUNNER_GROUP"
+      log "reconciling $organization/$hardened_runner_group"
       gh api --method PATCH "/orgs/$organization/actions/runner-groups/$group_id" \
-        --raw-field name="$RUNNER_GROUP" --raw-field visibility=all \
+        --raw-field name="$hardened_runner_group" --raw-field visibility=all \
         -F allows_public_repositories=false >/dev/null
     fi
   done
