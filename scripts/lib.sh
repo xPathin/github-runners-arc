@@ -327,11 +327,26 @@ REMOTE
 set -Eeuo pipefail
 declare -A desired=() desired_namespaces=()
 for record in "$@"; do desired["$record"]=1; desired_namespaces["${record%%/*}"]=1; done
-mapfile -t namespaces < <(kubectl get ns -l app.kubernetes.io/managed-by=github-runners-arc -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+mapfile -t namespaces < <(kubectl get ns -o json | jq -r '.items[] | select(
+  .metadata.labels["app.kubernetes.io/managed-by"] == "github-runners-arc" or
+  .metadata.labels["app.kubernetes.io/part-of"] == "arc") | .metadata.name')
 for namespace in "${namespaces[@]}"; do
   mapfile -t releases < <(helm list -n "$namespace" -q)
   for release in "${releases[@]}"; do
-    [[ -n "${desired[$namespace/$release]:-}" ]] || helm uninstall "$release" -n "$namespace" --wait --timeout 5m
+    [[ -n "${desired[$namespace/$release]:-}" ]] && continue
+    scale_set=$(helm get values "$release" -n "$namespace" --all -o json | jq -r '.runnerScaleSetName')
+    if kubectl get autoscalingrunnerset.actions.github.com "$scale_set" -n "$namespace" >/dev/null 2>&1; then
+      kubectl patch autoscalingrunnerset.actions.github.com "$scale_set" -n "$namespace" \
+        --type merge -p '{"spec":{"minRunners":0,"maxRunners":0}}' >/dev/null
+      for attempt in $(seq 1 360); do
+        current=$(kubectl get autoscalingrunnerset.actions.github.com "$scale_set" -n "$namespace" \
+          -o jsonpath='{.status.currentRunners}')
+        [[ "${current:-0}" -eq 0 ]] && break
+        sleep 5
+      done
+      [[ "${current:-0}" -eq 0 ]] || { echo "runner jobs did not drain: $namespace/$release" >&2; exit 1; }
+    fi
+    helm uninstall "$release" -n "$namespace" --wait --timeout 5m
   done
   [[ -n "${desired_namespaces[$namespace]:-}" || -n $(helm list -n "$namespace" -q) ]] || kubectl delete ns "$namespace" --wait --timeout=5m
 done
@@ -358,8 +373,9 @@ drain_and_remove_scale_sets() {
   log "draining $platform runner scale sets"
   ssh "${ssh_options[@]}" "root@$primary" bash -s <<'REMOTE'
 set -Eeuo pipefail
-mapfile -t namespaces < <(kubectl get ns -l app.kubernetes.io/managed-by=github-runners-arc \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+mapfile -t namespaces < <(kubectl get ns -o json | jq -r '.items[] | select(
+  .metadata.labels["app.kubernetes.io/managed-by"] == "github-runners-arc" or
+  .metadata.labels["app.kubernetes.io/part-of"] == "arc") | .metadata.name')
 for namespace in "${namespaces[@]}"; do
   mapfile -t scale_sets < <(kubectl get autoscalingrunnersets.actions.github.com -n "$namespace" \
     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')

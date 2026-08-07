@@ -7,7 +7,7 @@ bootstrap_tools() {
   local archive
 
   mkdir -p "$bin_dir"
-  for command in curl jq python sha256sum unzip; do
+  for command in curl jq python3 sha256sum unzip; do
     need_command "$command"
   done
 
@@ -25,7 +25,7 @@ bootstrap_tools() {
 
   if [[ ! -x "$venv_dir/bin/ansible-playbook" ]] || \
     [[ $($venv_dir/bin/python -m pip show ansible-core 2>/dev/null | awk '/^Version:/ { print $2 }') != "$ANSIBLE_CORE_VERSION" ]]; then
-    python -m venv "$venv_dir"
+    python3 -m venv "$venv_dir"
     "$venv_dir/bin/python" -m pip install --disable-pip-version-check \
       "ansible-core==$ANSIBLE_CORE_VERSION"
   fi

@@ -66,7 +66,7 @@ case "$operation" in
   *) usage ;;
 esac
 
-for command in curl gh jq nc openssl rg scp ssh ssh-add; do need_command "$command"; done
+for command in cmp curl gh jq nc openssl rg scp ssh ssh-add; do need_command "$command"; done
 bootstrap_tools
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
@@ -74,8 +74,12 @@ terraform_dir="$repo_root/terraform/$platform"
 state_dir="$repo_root/.state/$platform"
 state_file="$state_dir/terraform.tfstate"
 plan_file="$state_dir/reconcile.tfplan"
+plan_json="$state_dir/reconcile.json"
 nodes_file="$state_dir/nodes.json"
+current_nodes_file="$state_dir/current-nodes.json"
 inventory_file="$state_dir/inventory.json"
+backend_file="$state_dir/backend.hcl"
+backend_candidate="$state_dir/backend.candidate.hcl"
 work_dir="$state_dir/workdir"
 mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
 export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
@@ -118,14 +122,18 @@ case "$STATE_BACKEND" in
     ;;
   s3)
     require_remote_state_config
+    write_backend_config "$platform" "$backend_candidate"
+    if [[ -f "$backend_file" ]] && ! cmp -s "$backend_file" "$backend_candidate"; then
+      die "remote state location changed; migrate state explicitly before continuing"
+    fi
+    mv "$backend_candidate" "$backend_file"
     if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
       migrate_state "$platform"
     else
       probe_state_backend
     fi
     cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
-    write_backend_config "$platform" "$state_dir/backend.hcl"
-    backend_args+=("-backend-config=$state_dir/backend.hcl")
+    backend_args+=("-backend-config=$backend_file")
     ;;
   *) die "STATE_BACKEND must be local or s3" ;;
 esac
@@ -158,16 +166,26 @@ if [[ "$action" == destroy ]]; then
 fi
 
 "$tofu" -chdir="$work_dir" plan -input=false -var-file=environment.tfvars -out="$plan_file"
-unsafe_change_count=$("$tofu" -chdir="$work_dir" show -json "$plan_file" | jq '
+"$tofu" -chdir="$work_dir" show -json "$plan_file" > "$plan_json"
+unsafe_change_count=$(jq '
   [.resource_changes[]? | select(
     (.change.actions | index("delete")) and (
       (.change.actions | index("create")) or
       .type == "proxmox_virtual_environment_vm" or
       .type == "hcloud_server"
     )
-  )] | length')
+  )] | length' "$plan_json")
 [[ "$unsafe_change_count" -eq 0 ]] || \
   die "refusing $unsafe_change_count replacement or machine deletion change(s); inspect the saved plan"
+if ! "$tofu" -chdir="$work_dir" output -json nodes > "$current_nodes_file" 2>/dev/null; then
+  printf '%s\n' '{}' > "$current_nodes_file"
+fi
+role_change_count=$(jq --slurpfile current "$current_nodes_file" '
+  .planned_values.outputs.nodes.value as $planned |
+  [($current[0] // {}) | to_entries[] |
+    select(.key as $name | $planned[$name] != null and .value.role != $planned[$name].role)
+  ] | length' "$plan_json")
+[[ "$role_change_count" -eq 0 ]] || die "refusing $role_change_count existing node role change(s)"
 "$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
 "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
 render_inventory "$nodes_file" "$inventory_file"

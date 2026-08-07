@@ -348,12 +348,7 @@
       ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=300s
       changed_when: false
 
-    - name: Read the installed ARC controller release
-      ansible.builtin.command: helm list --namespace arc-systems --filter '^arc$' --output json
-      register: installed_arc_controller
-      changed_when: false
-
-    - name: Reconcile the ARC controller when its chart changed
+    - name: Reconcile the ARC controller
       ansible.builtin.command:
         argv:
           - helm
@@ -371,7 +366,6 @@
           - oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
       register: arc_controller
       changed_when: "'has been upgraded' in arc_controller.stdout or 'has been installed' in arc_controller.stdout"
-      when: "'gha-runner-scale-set-controller-' + arc_chart_version not in installed_arc_controller.stdout"
 
     - name: Verify encrypted Kubernetes secrets
       ansible.builtin.command: k3s secrets-encrypt status
