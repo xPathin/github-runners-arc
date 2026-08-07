@@ -46,8 +46,9 @@ load_allowed_accounts() {
   load_control_repository
   ALLOWED_ACCOUNT_LIST=()
   account_csv=${ALLOWED_ACCOUNTS:-}
-  [[ -z "$account_csv" ]] || account_csv+=,
-  IFS=',' read -r -a raw_entries <<< "${account_csv}${CONTROL_ACCOUNT}"
+  if [[ -n "$account_csv" ]]; then
+    IFS=',' read -r -a raw_entries <<< "$account_csv"
+  fi
 
   for raw_entry in "${raw_entries[@]}"; do
     account=${raw_entry#"${raw_entry%%[![:space:]]*}"}
@@ -60,6 +61,13 @@ load_allowed_accounts() {
     seen[$normalized]=1
     ALLOWED_ACCOUNT_LIST+=("$account")
   done
+
+  [[ "$CONTROL_ACCOUNT" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] && \
+    [[ "$CONTROL_ACCOUNT" != *- ]] || die "invalid control repository owner: $CONTROL_ACCOUNT"
+  normalized=${CONTROL_ACCOUNT,,}
+  if [[ -z "${seen[$normalized]:-}" ]]; then
+    ALLOWED_ACCOUNT_LIST+=("$CONTROL_ACCOUNT")
+  fi
 
   [[ "${#ALLOWED_ACCOUNT_LIST[@]}" -gt 0 ]] || die "ALLOWED_ACCOUNTS must contain at least one account"
 }
@@ -174,13 +182,20 @@ github_app_jwt() {
 }
 
 github_app_installations() {
-  local app_jwt
+  local app_jwt page response count
   app_jwt=$(github_app_jwt)
-  curl -fsSL \
-    -H 'Accept: application/vnd.github+json' \
-    -H "Authorization: Bearer $app_jwt" \
-    -H "X-GitHub-Api-Version: $GITHUB_API_VERSION" \
-    'https://api.github.com/app/installations?per_page=100'
+  {
+    for ((page = 1; ; page++)); do
+      response=$(curl -fsSL \
+        -H 'Accept: application/vnd.github+json' \
+        -H "Authorization: Bearer $app_jwt" \
+        -H "X-GitHub-Api-Version: $GITHUB_API_VERSION" \
+        "https://api.github.com/app/installations?per_page=100&page=$page")
+      jq -c '.[]' <<< "$response"
+      count=$(jq 'length' <<< "$response")
+      ((count == 100)) || break
+    done
+  } | jq -s '.'
 }
 
 github_app_installation_id() {

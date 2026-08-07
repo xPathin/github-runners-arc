@@ -66,7 +66,7 @@ case "$operation" in
   *) usage ;;
 esac
 
-for command in cmp curl gh jq nc openssl rg scp ssh ssh-add ssh-keygen; do need_command "$command"; done
+for command in cmp curl gh jq nc openssl rg scp ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
 bootstrap_tools
 tofu="$repo_root/.tools/bin/tofu"
 ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
@@ -344,7 +344,11 @@ for attempt in $(seq 1 30); do
   sleep 2
 done
 [[ -n "$run_id" ]] || die "dispatched smoke workflow did not appear"
-gh run watch "$run_id" --repo "$CONTROL_REPOSITORY" --exit-status --interval 3
+if ! timeout --foreground 20m \
+    gh run watch "$run_id" --repo "$CONTROL_REPOSITORY" --exit-status --interval 3; then
+  gh run cancel "$run_id" --repo "$CONTROL_REPOSITORY" >/dev/null 2>&1 || true
+  die "smoke workflow failed or timed out: $run_id"
+fi
 
 control_scale_set="arc-control-runners-$platform"
 current_runners=1
