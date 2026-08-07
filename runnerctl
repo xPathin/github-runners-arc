@@ -285,8 +285,10 @@ recreated_node_count=$(jq --slurpfile current "$current_nodes_file" '
   ] | length' "$plan_json")
 [[ "$recreated_node_count" -eq 0 ]] || \
   die "refusing to recreate $recreated_node_count existing cluster node(s); restore or rebuild the platform"
+jq -e '(.planned_values.outputs.nodes.value | type) == "object"' "$plan_json" >/dev/null || \
+  die "planned node topology is unavailable"
 topology_change_count=$(jq --slurpfile current "$current_nodes_file" '
-  .variables.nodes.value as $planned |
+  .planned_values.outputs.nodes.value as $planned |
   (($current[0] // {}) | to_entries | map(select(.value.role == "server") | .key) | sort | .[0]) as $legacy_primary |
   [($current[0] // {}) | to_entries[] |
     . as $node |
