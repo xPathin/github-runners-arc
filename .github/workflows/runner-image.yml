@@ -29,7 +29,8 @@ jobs:
           set -euo pipefail
           source versions.sh
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          image_tag="$ARC_RUNNER_IMAGE_REPOSITORY:$GITHUB_SHA"
+          image_repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/github-runners-ubuntu-24.04"
+          image_tag="$image_repository:$GITHUB_SHA"
           docker build --pull \
             --build-arg "RUNNER_BASE_IMAGE=$ARC_RUNNER_BASE_IMAGE" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
@@ -40,4 +41,4 @@ jobs:
           printf '%s\n' "$push_output"
           digest=$(awk '$2 == "digest:" { print $3 }' <<< "$push_output" | tail -n1)
           [[ "$digest" == sha256:* ]]
-          printf 'Published `%s@%s`\n' "$ARC_RUNNER_IMAGE_REPOSITORY" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Published `%s@%s`\n' "$image_repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
