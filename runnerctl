@@ -93,17 +93,19 @@ chmod 0600 "$known_hosts_file"
 ssh_options+=(-o "UserKnownHostsFile=$known_hosts_file")
 
 ssh_keys_file="$repo_root/config/authorized_keys"
-ssh-keygen -l -f "$ssh_keys_file" >/dev/null
-TF_VAR_ssh_public_keys=$(awk 'NF && $1 !~ /^#/' "$ssh_keys_file" | \
-  jq -Rsc 'split("\n") | map(select(length > 0))')
-[[ $(jq 'length' <<< "$TF_VAR_ssh_public_keys") -gt 0 ]] || die "config/authorized_keys is empty"
 if [[ "$action" == setup ]]; then
+  ssh-keygen -l -f "$ssh_keys_file" >/dev/null
+  TF_VAR_ssh_public_keys=$(awk 'NF && $1 !~ /^#/' "$ssh_keys_file" | \
+    jq -Rsc 'split("\n") | map(select(length > 0))')
+  [[ $(jq 'length' <<< "$TF_VAR_ssh_public_keys") -gt 0 ]] || die "config/authorized_keys is empty"
   loaded_key_material=$(ssh-add -L 2>/dev/null | awk '{ print $1 " " $2 }' || true)
   matching_key=false
   while read -r key_type key_body _; do
     grep -Fqx "$key_type $key_body" <<< "$loaded_key_material" && matching_key=true
   done < <(awk 'NF && $1 !~ /^#/' "$ssh_keys_file")
   [[ "$matching_key" == true ]] || die "SSH agent has no private key matching config/authorized_keys"
+else
+  TF_VAR_ssh_public_keys='[]'
 fi
 export TF_VAR_ssh_public_keys
 load_deployment_id
@@ -226,8 +228,9 @@ fi
 if [[ "$action" == destroy ]]; then
   if "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file" 2>/dev/null && \
       [[ $(jq 'length' "$nodes_file") -gt 0 ]]; then
-    render_inventory "$nodes_file" "$inventory_file"
-    primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
+    primary_host=$(jq -r \
+      '([to_entries[] | select(.value.primary == true)] + [to_entries[] | select(.value.role == "server")])[0].value.ansible_host' \
+      "$nodes_file")
     if ssh "${ssh_options[@]}" "root@$primary_host" \
         'command -v kubectl >/dev/null && command -v helm >/dev/null &&
          timeout 15 kubectl get --raw=/readyz >/dev/null &&
@@ -311,6 +314,7 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
   mark_platform_state_initialized "$platform"
   rm -f -- "$remote_state_check"
 fi
+[[ "$platform" != proxmox ]] || ensure_proxmox_identity cleanup
 "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
 render_inventory "$nodes_file" "$inventory_file"
 
@@ -324,6 +328,9 @@ for address in "${ssh_hosts[@]}"; do
     sleep 5
   done
   [[ "$ready" == true ]] || die "SSH did not become ready: $address"
+  ssh "${ssh_options[@]}" "root@$address" \
+    'command -v cloud-init >/dev/null && timeout 10m cloud-init status --wait >/dev/null' || \
+    die "cloud-init did not finish successfully: $address"
 done
 
 ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" ANSIBLE_SSH_ARGS="${ssh_options[*]}" \

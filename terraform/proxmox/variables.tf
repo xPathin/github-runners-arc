@@ -57,11 +57,6 @@ variable "debian_image_file_name" {
 
 variable "ssh_public_keys" {
   type = list(string)
-
-  validation {
-    condition     = length(var.ssh_public_keys) > 0
-    error_message = "At least one operator SSH public key is required."
-  }
 }
 
 variable "deployment_id" {

@@ -34,6 +34,7 @@ bootstrap_tools() {
 }
 
 ensure_proxmox_identity() {
+  local cleanup=${1:-false}
   local variables_file="$repo_root/terraform/proxmox/environment.tfvars"
   local node_name image_datastore vm_datastore
   node_name=$(awk -F'"' '$1 ~ /^proxmox_node_name[[:space:]]*=/ { print $2 }' "$variables_file")
@@ -43,11 +44,12 @@ ensure_proxmox_identity() {
     die "Proxmox node and datastore settings are incomplete"
 
   ssh "${ssh_options[@]}" "$PROXMOX_HOST" bash -s -- \
-    "$node_name" "$image_datastore" "$vm_datastore" <<'REMOTE'
+    "$node_name" "$image_datastore" "$vm_datastore" "$cleanup" <<'REMOTE'
 set -Eeuo pipefail
 node=$1
 image_datastore=$2
 vm_datastore=$3
+cleanup=$4
 user='github-runners-iac@pve'
 role='GithubRunnersIac'
 pool='github-runners'
@@ -69,13 +71,15 @@ desired_paths=("/pool/$pool" "/nodes/$node" "/storage/$image_datastore" "/storag
 for path in "${desired_paths[@]}"; do
   pveum acl modify "$path" --users "$user" --roles "$role" --propagate 1
 done
-mapfile -t current_paths < <(pveum acl list --output-format json | jq -r \
-  --arg user "$user" --arg role "$role" '.[] | select(.ugid == $user and .roleid == $role) | .path')
-for path in "${current_paths[@]}"; do
-  keep=false
-  for desired_path in "${desired_paths[@]}"; do [[ "$path" == "$desired_path" ]] && keep=true; done
-  [[ "$keep" == true ]] || pveum acl delete "$path" --users "$user" --roles "$role"
-done
+if [[ "$cleanup" == cleanup ]]; then
+  mapfile -t current_paths < <(pveum acl list --output-format json | jq -r \
+    --arg user "$user" --arg role "$role" '.[] | select(.ugid == $user and .roleid == $role) | .path')
+  for path in "${current_paths[@]}"; do
+    keep=false
+    for desired_path in "${desired_paths[@]}"; do [[ "$path" == "$desired_path" ]] && keep=true; done
+    [[ "$keep" == true ]] || pveum acl delete "$path" --users "$user" --roles "$role"
+  done
+fi
 REMOTE
 }
 
