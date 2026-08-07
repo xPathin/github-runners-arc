@@ -65,17 +65,6 @@ if ! pvesh get /pools --output-format json | jq -e --arg pool "$pool" '.[] | sel
   pvesh create /pools --poolid "$pool" --comment 'GitHub Actions runner VMs'
 fi
 
-mapfile -t unpooled_vms < <(pvesh get /cluster/resources --type vm --output-format json | jq -r \
-  --arg pool "$pool" '.[] | select(
-    .type == "qemu" and .pool != $pool and
-    ((.tags // "") | split(";") | index("github-actions")) and
-    ((.tags // "") | split(";") | index("iac"))
-  ) | .vmid')
-if ((${#unpooled_vms[@]})); then
-  vm_list=$(IFS=,; printf '%s' "${unpooled_vms[*]}")
-  pvesh set /pools --poolid "$pool" --vms "$vm_list" --allow-move 1
-fi
-
 desired_paths=("/pool/$pool" "/nodes/$node" "/storage/$image_datastore" "/storage/$vm_datastore")
 for path in "${desired_paths[@]}"; do
   pveum acl modify "$path" --users "$user" --roles "$role" --propagate 1
@@ -232,7 +221,11 @@ state_aws_args() {
   [[ -z "${STATE_S3_ENDPOINT:-}" ]] || STATE_AWS_ARGS+=(--endpoint-url "$STATE_S3_ENDPOINT")
   STATE_SSE_ARGS=()
   if [[ "${STATE_S3_REQUIRE_SSE_C:-false}" == true ]]; then
-    STATE_SSE_ARGS+=(--sse-customer-algorithm AES256 --sse-customer-key "$AWS_SSE_CUSTOMER_KEY")
+    STATE_SSE_KEY_FILE=$(mktemp)
+    trap 'rm -f -- "${STATE_SSE_KEY_FILE:-}"' EXIT
+    printf '%s' "$AWS_SSE_CUSTOMER_KEY" | openssl base64 -d -A > "$STATE_SSE_KEY_FILE"
+    [[ $(wc -c < "$STATE_SSE_KEY_FILE") -eq 32 ]] || die "AWS_SSE_CUSTOMER_KEY must decode to 32 bytes"
+    STATE_SSE_ARGS+=(--sse-customer-algorithm AES256 --sse-customer-key "fileb://$STATE_SSE_KEY_FILE")
   fi
 }
 

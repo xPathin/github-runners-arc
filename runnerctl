@@ -209,6 +209,19 @@ if [[ "$STATE_BACKEND" == s3 ]]; then
   rm -f -- "$remote_state_check" "$remote_state_error"
   mv "$backend_candidate" "$backend_file"
 fi
+if [[ "$platform" == proxmox && "$action" == setup ]]; then
+  proxmox_nodes_json=$(printf '%s\n' 'jsonencode(var.nodes)' | \
+    "$tofu" -chdir="$work_dir" console -var-file=environment.tfvars | jq -r .)
+  existing_vm_ids=$(ssh "${ssh_options[@]}" "$PROXMOX_HOST" \
+    "pvesh get /cluster/resources --type vm --output-format json | jq -c '[.[] | select(.type == \"qemu\") | .vmid]'")
+  while IFS=$'\t' read -r node_name vm_id; do
+    address="proxmox_virtual_environment_vm.node[$(jq -Rn --arg node "$node_name" '$node')]"
+    if ! "$tofu" -chdir="$work_dir" state show "$address" >/dev/null 2>&1 && \
+        jq -e --argjson vm_id "$vm_id" 'index($vm_id) != null' <<< "$existing_vm_ids" >/dev/null; then
+      die "Proxmox VM ID $vm_id exists outside this state; restore state or choose an unused vm_id"
+    fi
+  done < <(jq -r 'to_entries[] | [.key, (.value.vm_id | tostring)] | @tsv' <<< "$proxmox_nodes_json")
+fi
 if [[ "$action" == destroy ]]; then
   if "$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file" 2>/dev/null && \
       [[ $(jq 'length' "$nodes_file") -gt 0 ]]; then
