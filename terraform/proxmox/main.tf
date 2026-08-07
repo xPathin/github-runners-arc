@@ -24,7 +24,7 @@ resource "proxmox_virtual_environment_vm" "node" {
   on_boot             = true
   boot_order          = ["scsi0"]
   scsi_hardware       = "virtio-scsi-single"
-  reboot_after_update = false
+  reboot_after_update = true
   stop_on_destroy     = true
 
   agent {

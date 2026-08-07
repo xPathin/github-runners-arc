@@ -188,13 +188,15 @@ verify_cluster() {
     nc -zvw2 "$address" 22 >/dev/null
     [[ "$role" == server ]] && service=k3s || service=k3s-agent
     ssh "${ssh_options[@]}" "root@$address" \
-      "systemctl is-system-running
+      "set -Eeuo pipefail
+       systemctl is-system-running
        test -z \"\$(systemctl --failed --no-legend)\"
        systemctl is-active ssh nftables '$service'"
   done
 
   ssh "${ssh_options[@]}" "root@$primary" \
-    "kubectl wait --for=condition=Ready nodes --all --timeout=180s
+    "set -Eeuo pipefail
+     kubectl wait --for=condition=Ready nodes --all --timeout=180s
      test \"\$(kubectl get nodes --no-headers | wc -l)\" -eq '${#hosts[@]}'
      k3s secrets-encrypt status
      helm status arc --namespace arc-systems >/dev/null"
