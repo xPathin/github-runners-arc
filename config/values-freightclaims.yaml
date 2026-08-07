@@ -1,0 +1,14 @@
+githubConfigUrl: https://github.com/CargoClaimSolutions
+githubConfigSecret: arc-freightclaims-github-app
+runnerScaleSetName: arc-freightclaims-runners
+runnerGroup: private-runners
+
+minRunners: 0
+maxRunners: 2
+
+containerMode:
+  type: dind
+
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller

@@ -1,0 +1,13 @@
+# GitHub App credentials and local deployment overrides
+secrets/*
+!secrets/README.md
+!secrets/apps.env.example
+.env
+*.pem
+*.key
+
+# Generated and local tooling state
+.cache/
+*.log
+*.tmp
+kubeconfig*

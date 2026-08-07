@@ -1,0 +1,14 @@
+githubConfigUrl: https://github.com/ensombl
+githubConfigSecret: arc-ensombl-github-app
+runnerScaleSetName: arc-ensombl-runners
+runnerGroup: private-runners
+
+minRunners: 0
+maxRunners: 2
+
+containerMode:
+  type: dind
+
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller

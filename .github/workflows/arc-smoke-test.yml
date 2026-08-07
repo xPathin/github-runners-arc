@@ -1,0 +1,19 @@
+name: ARC smoke test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  smoke:
+    runs-on: arc-xpathin-runners
+    timeout-minutes: 10
+    steps:
+      - name: Verify the ephemeral runner
+        run: |
+          set -euxo pipefail
+          nproc
+          free -h
+          docker version
+          docker run --rm hello-world
