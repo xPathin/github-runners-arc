@@ -51,6 +51,64 @@
         update_cache: true
         cache_valid_time: 3600
 
+    - name: Install WireGuard on Proxmox runners
+      ansible.builtin.apt:
+        name: wireguard-tools
+        state: present
+      when: platform == "proxmox"
+
+    - name: Route Proxmox runner traffic through Singapore
+      when: platform == "proxmox"
+      block:
+        - name: Install the WireGuard profile
+          ansible.builtin.copy:
+            src: "{{ lookup('env', 'PROXMOX_WIREGUARD_CONFIG_FILE') }}"
+            dest: /etc/wireguard/arc-sg.conf
+            owner: root
+            group: root
+            mode: "0600"
+          register: wireguard_profile
+          no_log: true
+
+        - name: Enable the WireGuard tunnel
+          ansible.builtin.systemd_service:
+            name: wg-quick@arc-sg
+            enabled: true
+            state: "{{ 'restarted' if wireguard_profile.changed else 'started' }}"
+
+        - name: Verify LAN routing remains direct
+          ansible.builtin.command: ip route get 10.115.1.1
+          register: lan_route
+          changed_when: false
+          failed_when: "'dev eth0' not in lan_route.stdout"
+
+        - name: Verify Singapore egress
+          ansible.builtin.command:
+            argv:
+              - curl
+              - -4fsS
+              - --retry
+              - "3"
+              - --retry-all-errors
+              - --connect-timeout
+              - "10"
+              - --max-time
+              - "30"
+              - https://www.cloudflare.com/cdn-cgi/trace
+          register: egress_trace
+          changed_when: false
+          failed_when: "'loc=SG' not in egress_trace.stdout"
+      rescue:
+        - name: Disable the failed WireGuard tunnel
+          ansible.builtin.systemd_service:
+            name: wg-quick@arc-sg
+            enabled: false
+            state: stopped
+
+        - name: Stop after restoring direct egress
+          ansible.builtin.fail:
+            msg: WireGuard failed verification and was disabled.
+
     - name: Read the node timezone
       ansible.builtin.command: timedatectl show --property=Timezone --value
       register: current_timezone

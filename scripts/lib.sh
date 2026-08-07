@@ -40,6 +40,7 @@ load_deployment_id() {
 cleanup_temp_secrets() {
   [[ -z "${GITHUB_APP_PEM_TEMP:-}" ]] || rm -f -- "$GITHUB_APP_PEM_TEMP"
   [[ -z "${STATE_SSE_KEY_FILE:-}" ]] || rm -f -- "$STATE_SSE_KEY_FILE"
+  [[ -z "${PROXMOX_WIREGUARD_CONFIG_FILE:-}" ]] || rm -f -- "$PROXMOX_WIREGUARD_CONFIG_FILE"
 }
 
 ipv4_cidr_range() {

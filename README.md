@@ -9,7 +9,7 @@ Runner pods use the pinned Ubuntu 24.04 image built by this repository.
 On a Linux x86_64 workstation, install `aws`, `bash`, `bws`, `curl`, `gh`, `git`,
 `jq`, `just`, `nc`, `openssl`,
 `python3` with venv support (`python3-venv` on Debian/Ubuntu), `rg`,
-`secret-tool`, `ssh`, and `unzip`, then:
+`ssh`, and `unzip`, then:
 
 Add each operator's public key to `config/authorized_keys`. Load a matching
 private key in the SSH agent, then:
@@ -52,21 +52,14 @@ Use Bitwarden project `github-runners-arc` and machine account
 ```text
 GITHUB_APP_PRIVATE_KEY
 PROXMOX_VE_API_TOKEN
+PROXMOX_WIREGUARD_CONFIG
 HCLOUD_TOKEN
 AWS_ACCESS_KEY_ID
 AWS_SECRET_ACCESS_KEY
 AWS_SSE_CUSTOMER_KEY
 ```
 
-Store the machine token in the workstation keyring:
-
-```bash
-read -rsp 'Bitwarden token: ' BWS_ACCESS_TOKEN
-printf '%s' "$BWS_ACCESS_TOKEN" | secret-tool store \
-  --label='GitHub runners Bitwarden access' \
-  application github-runners-arc key BWS_ACCESS_TOKEN
-unset BWS_ACCESS_TOKEN
-```
+Set the Bitwarden machine token as `BWS_ACCESS_TOKEN` in `.env`.
 
 ## Remote state
 

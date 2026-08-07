@@ -28,22 +28,18 @@ EOF
 }
 
 operation=${1:-}
+if [[ -n "${BWS_PROJECT_ID:-}" && "${RUNNER_SECRETS_INJECTED:-}" != 1 ]]; then
+  need_command bws
+  : "${BWS_ACCESS_TOKEN:?Set BWS_ACCESS_TOKEN in .env}"
+  exec bws run --project-id "$BWS_PROJECT_ID" -- \
+    env -u BWS_ACCESS_TOKEN RUNNER_SECRETS_INJECTED=1 "$repo_root/runnerctl" "$@"
+fi
+unset BWS_ACCESS_TOKEN
+
 if [[ "$operation" == validate ]]; then
   bootstrap_tools
   validate_repo
   exit 0
-fi
-
-if [[ -n "${BWS_PROJECT_ID:-}" && "${RUNNER_SECRETS_INJECTED:-}" != 1 ]]; then
-  need_command bws
-  if [[ -z "${BWS_ACCESS_TOKEN:-}" ]]; then
-    need_command secret-tool
-    BWS_ACCESS_TOKEN=$(secret-tool lookup application github-runners-arc key BWS_ACCESS_TOKEN || true)
-    export BWS_ACCESS_TOKEN
-  fi
-  : "${BWS_ACCESS_TOKEN:?Store the Bitwarden machine token in the OS keyring}"
-  exec bws run --project-id "$BWS_PROJECT_ID" -- \
-    env -u BWS_ACCESS_TOKEN RUNNER_SECRETS_INJECTED=1 "$repo_root/runnerctl" "$@"
 fi
 
 case "$operation" in
@@ -66,6 +62,22 @@ case "$operation" in
     ;;
   *) usage ;;
 esac
+
+if [[ "$action" == setup && "$platform" == proxmox ]]; then
+  : "${PROXMOX_WIREGUARD_CONFIG:?Store PROXMOX_WIREGUARD_CONFIG in Bitwarden}"
+  PROXMOX_WIREGUARD_CONFIG_FILE=$(mktemp "${TMPDIR:-/tmp}/proxmox-wireguard.XXXXXX.conf")
+  chmod 0600 "$PROXMOX_WIREGUARD_CONFIG_FILE"
+  awk '
+    /^[[:space:]]*DNS[[:space:]]*=/ { next }
+    /^\[Peer\][[:space:]]*$/ {
+      print "PostUp = ip rule add priority 100 to 10.115.0.0/16 lookup main"
+      print "PreDown = ip rule del priority 100 to 10.115.0.0/16 lookup main"
+    }
+    { print }
+  ' <<< "$PROXMOX_WIREGUARD_CONFIG" > "$PROXMOX_WIREGUARD_CONFIG_FILE"
+  unset PROXMOX_WIREGUARD_CONFIG
+  export PROXMOX_WIREGUARD_CONFIG_FILE
+fi
 
 for command in cmp curl gh git jq nc openssl rg ssh ssh-add ssh-keygen timeout; do need_command "$command"; done
 bootstrap_tools
@@ -338,6 +350,12 @@ ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" ANSIBLE_SSH_ARGS="${ssh_options[
 primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
 export RUNNER_HOST="root@$primary_host"
 install_scale_sets
+if [[ "$platform" == proxmox ]]; then
+  ssh "${ssh_options[@]}" "root@$primary_host" \
+    "kubectl delete pod --namespace arc-systems \
+      --selector app.kubernetes.io/component=runner-scale-set-listener \
+      --wait=false"
+fi
 verify_cluster "$inventory_file"
 
 load_control_repository

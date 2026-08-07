@@ -185,6 +185,14 @@ verify_cluster() {
        systemctl is-system-running
        test -z \"\$(systemctl --failed --no-legend)\"
        systemctl is-active ssh nftables '$service'"
+    if [[ "$platform" == proxmox ]]; then
+      ssh "${ssh_options[@]}" "root@$address" \
+        "set -Eeuo pipefail
+         systemctl is-active wg-quick@arc-sg
+         ip route get 10.115.1.1 | grep -q 'dev eth0'
+         curl -4fsS --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 \
+           https://www.cloudflare.com/cdn-cgi/trace | grep -q '^loc=SG$'"
+    fi
   done
 
   ssh "${ssh_options[@]}" "root@$primary" \
