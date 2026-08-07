@@ -152,7 +152,11 @@ case "$STATE_BACKEND" in
         die "Local state does not belong to the $platform runner platform"
       pending_local_state=true
     fi
-    verify_state_identity "$pending_local_state"
+    allow_identity_create=false
+    if [[ "$action" == setup ]] && state_prefix_is_empty; then
+      allow_identity_create=true
+    fi
+    verify_state_identity "$allow_identity_create"
     if [[ "$pending_local_state" == true ]]; then
       migrate_state "$platform"
     fi

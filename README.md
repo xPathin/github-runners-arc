@@ -69,8 +69,8 @@ unset BWS_ACCESS_TOKEN
 
 ## Remote state
 
-`STATE_BACKEND=local` is for first bootstrap only. Before another operator or
-provider is added, keep the shared `DEPLOYMENT_ID` unchanged and:
+`STATE_BACKEND=local` supports a single-workstation bootstrap. A new deployment
+may instead start directly with S3. Keep the shared `DEPLOYMENT_ID` unchanged:
 
 1. In Hetzner project, open **Object Storage → Create Bucket**.
 2. Select Nuremberg, choose a unique bucket name, and set visibility to

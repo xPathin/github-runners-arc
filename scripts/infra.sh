@@ -298,6 +298,12 @@ probe_state_backend() {
   log "remote state versioning and atomic locking passed"
 }
 
+state_prefix_is_empty() {
+  aws "${STATE_AWS_ARGS[@]}" s3api list-object-versions --bucket "$STATE_S3_BUCKET" \
+    --prefix "${STATE_S3_KEY_PREFIX%/}/" --output json | \
+    jq -e '([.Versions[]?, .DeleteMarkers[]?] | length) == 0' >/dev/null
+}
+
 platform_state_file_is_valid() {
   local state_file=$1
   local platform=$2
