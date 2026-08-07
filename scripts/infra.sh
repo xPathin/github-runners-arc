@@ -6,6 +6,8 @@ bootstrap_tools() {
   local venv_dir="$tools_dir/ansible"
   local archive
 
+  [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || \
+    die "operator workstation must be Linux x86_64"
   mkdir -p "$bin_dir"
   for command in curl jq python3 sha256sum unzip; do
     need_command "$command"

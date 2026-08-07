@@ -81,7 +81,9 @@ inventory_file="$state_dir/inventory.json"
 backend_file="$state_dir/backend.hcl"
 backend_candidate="$state_dir/backend.candidate.hcl"
 work_dir="$state_dir/workdir"
-mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
+umask 077
+install -d -m 0700 "$repo_root/.state" "$state_dir"
+mkdir -p "$repo_root/.tools/tofu-plugin-cache"
 export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
 
 primary_key=$(ssh-add -L 2>/dev/null | awk -v wanted="$VM_SSH_KEY_COMMENT" '$0 ~ (" " wanted "$")' || true)

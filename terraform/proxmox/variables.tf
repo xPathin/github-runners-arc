@@ -97,6 +97,14 @@ variable "nodes" {
   }
 
   validation {
+    condition = (
+      length(distinct([for node in values(var.nodes) : node.ansible_host])) == length(var.nodes) &&
+      length(distinct([for node in values(var.nodes) : node.internal_ip])) == length(var.nodes)
+    )
+    error_message = "Every node ansible_host and internal_ip must be unique."
+  }
+
+  validation {
     condition     = contains([1, 3], length([for node in values(var.nodes) : node if node.role == "server"]))
     error_message = "The cluster must have 1 or 3 servers."
   }
