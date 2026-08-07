@@ -1,14 +1,16 @@
-# Local credentials
+# Local bootstrap credentials
 
-This directory is ignored except for this documentation and the example file.
+This directory is ignored except for documentation and examples. It is supported
+only for initial setup or recovery; normal operation injects credentials from
+Bitwarden Secrets Manager through `runnerctl`.
 
-Create `apps.env` from `apps.env.example` and put the downloaded GitHub App key at `ensombl-runners.pem`. Neither file may be committed.
-
-Expected local files:
+Possible local files are:
 
 ```text
-secrets/apps.env
-secrets/ensombl-runners.pem
+apps.env
+ensombl-runners.pem
+proxmox.env
+hetzner.env
 ```
 
-Keep the recoverable copy of the PEM in a password manager. A private GitHub repository is not a secret store.
+Never commit them. A private GitHub repository is not a secret store.

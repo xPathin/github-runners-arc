@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/lib.sh
+source "$repo_root/scripts/lib.sh"
+# shellcheck source=config/cluster.env
+source "$repo_root/config/cluster.env"
+# shellcheck source=config/state.env
+source "$repo_root/config/state.env"
+# shellcheck source=config/secrets.env
+source "$repo_root/config/secrets.env"
+# shellcheck source=scripts/infra.sh
+source "$repo_root/scripts/infra.sh"
+
+usage() {
+  cat >&2 <<'EOF'
+usage:
+  ./runnerctl proxmox|hetzner
+  ./runnerctl validate
+  ./runnerctl state-probe
+  ./runnerctl state-migrate proxmox|hetzner
+  ./runnerctl access status|suspend|resume|uninstall ACCOUNT [--confirm-uninstall]
+EOF
+  exit 2
+}
+
+operation=${1:-proxmox}
+if [[ "$operation" == validate ]]; then
+  bootstrap_tools
+  validate_repo
+  exit 0
+fi
+
+if [[ -n "${BWS_PROJECT_ID:-}" && "${RUNNER_SECRETS_INJECTED:-}" != 1 ]]; then
+  need_command bws
+  if [[ -z "${BWS_ACCESS_TOKEN:-}" ]]; then
+    need_command secret-tool
+    BWS_ACCESS_TOKEN=$(secret-tool lookup application github-runners-arc key BWS_ACCESS_TOKEN || true)
+    export BWS_ACCESS_TOKEN
+  fi
+  : "${BWS_ACCESS_TOKEN:?Store the Bitwarden machine token in the OS keyring}"
+  exec bws run --project-id "$BWS_PROJECT_ID" -- \
+    env -u BWS_ACCESS_TOKEN RUNNER_SECRETS_INJECTED=1 "$repo_root/runnerctl" "$@"
+fi
+
+case "$operation" in
+  access)
+    shift
+    manage_installation "$@"
+    exit 0
+    ;;
+  state-probe)
+    probe_state_backend
+    exit 0
+    ;;
+  state-migrate)
+    platform=${2:-}
+    [[ "$platform" == proxmox || "$platform" == hetzner ]] || usage
+    bootstrap_tools
+    migrate_state "$platform"
+    exit 0
+    ;;
+  proxmox|hetzner)
+    platform=$operation
+    ;;
+  *) usage ;;
+esac
+
+for command in curl gh jq nc openssl rg scp ssh ssh-add; do need_command "$command"; done
+bootstrap_tools
+tofu="$repo_root/.tools/bin/tofu"
+ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
+terraform_dir="$repo_root/terraform/$platform"
+state_dir="$repo_root/.state/$platform"
+state_file="$state_dir/terraform.tfstate"
+plan_file="$state_dir/reconcile.tfplan"
+nodes_file="$state_dir/nodes.json"
+inventory_file="$state_dir/inventory.json"
+work_dir="$state_dir/workdir"
+mkdir -p "$state_dir" "$repo_root/.tools/tofu-plugin-cache"
+export TF_PLUGIN_CACHE_DIR="$repo_root/.tools/tofu-plugin-cache"
+
+primary_key=$(ssh-add -L 2>/dev/null | awk -v wanted="$VM_SSH_KEY_COMMENT" '$0 ~ (" " wanted "$")' || true)
+key_count=$(printf '%s\n' "$primary_key" | awk 'NF { count++ } END { print count + 0 }')
+[[ "$key_count" -eq 1 ]] || die "expected exactly one SSH agent key ending in '$VM_SSH_KEY_COMMENT'; found $key_count"
+export TF_VAR_ssh_public_key="$primary_key"
+
+if [[ "$platform" == proxmox ]]; then
+  if [[ -z "${PROXMOX_VE_API_TOKEN:-}" ]]; then
+    ensure_proxmox_token
+    # shellcheck source=/dev/null
+    source "$repo_root/secrets/proxmox.env"
+  fi
+  export TF_VAR_proxmox_api_token="$PROXMOX_VE_API_TOKEN"
+else
+  if [[ -z "${HCLOUD_TOKEN:-}" && -s "$repo_root/secrets/hetzner.env" ]]; then
+    # shellcheck source=/dev/null
+    source "$repo_root/secrets/hetzner.env"
+  fi
+  : "${HCLOUD_TOKEN:?Store HCLOUD_TOKEN in Bitwarden or ignored secrets/hetzner.env}"
+  export HCLOUD_TOKEN
+  rg -q '203\.0\.113\.1/32' "$terraform_dir/environment.tfvars" && \
+    die "replace the documentation-only Hetzner SSH CIDR before applying"
+fi
+
+[[ "$work_dir" == "$repo_root/.state/$platform/workdir" ]] || die "unsafe generated work directory: $work_dir"
+rm -rf -- "$work_dir"
+mkdir -p "$work_dir"
+cp "$terraform_dir"/*.tf "$terraform_dir/environment.tfvars" "$terraform_dir/.terraform.lock.hcl" "$work_dir/"
+
+backend_args=()
+case "$STATE_BACKEND" in
+  local)
+    cp "$repo_root/terraform/backends/local.tf" "$work_dir/backend.tf"
+    backend_args+=("-backend-config=path=$state_file")
+    ;;
+  s3)
+    require_remote_state_config
+    if [[ -s "$state_file" && ! -f "$state_dir/local-state-migrated" ]]; then
+      die "local state exists; run './runnerctl state-migrate $platform' first"
+    fi
+    cp "$repo_root/terraform/backends/s3.tf" "$work_dir/backend.tf"
+    write_backend_config "$platform" "$state_dir/backend.hcl"
+    probe_state_backend
+    backend_args+=("-backend-config=$state_dir/backend.hcl")
+    ;;
+  *) die "STATE_BACKEND must be local or s3" ;;
+esac
+
+"$tofu" -chdir="$work_dir" init -input=false "${backend_args[@]}"
+if [[ "$platform" == proxmox && -n "${PROXMOX_ADOPT_IMPORTS:-}" ]]; then
+  IFS=',' read -r -a imports <<< "$PROXMOX_ADOPT_IMPORTS"
+  for import_record in "${imports[@]}"; do
+    node_name=${import_record%%=*}
+    import_id=${import_record#*=}
+    address="proxmox_virtual_environment_vm.node[\"$node_name\"]"
+    if ! "$tofu" -chdir="$work_dir" state show "$address" >/dev/null 2>&1; then
+      log "adopting existing Proxmox VM $import_id as $node_name"
+      "$tofu" -chdir="$work_dir" import -input=false -var-file=environment.tfvars "$address" "$import_id"
+    fi
+  done
+fi
+
+"$tofu" -chdir="$work_dir" plan -input=false -var-file=environment.tfvars -out="$plan_file"
+replacement_count=$("$tofu" -chdir="$work_dir" show -json "$plan_file" | jq \
+  '[.resource_changes[]? | select((.change.actions | index("delete")) and (.change.actions | index("create")))] | length')
+[[ "$replacement_count" -eq 0 ]] || die "refusing $replacement_count machine replacement(s); inspect the saved plan"
+"$tofu" -chdir="$work_dir" apply -input=false -auto-approve "$plan_file"
+"$tofu" -chdir="$work_dir" output -json nodes > "$nodes_file"
+render_inventory "$nodes_file" "$inventory_file"
+
+mapfile -t ssh_hosts < <(jq -r \
+  '[.all.children.k3s_servers.hosts, .all.children.k3s_agents.hosts] | add | .[].ansible_host' \
+  "$inventory_file")
+for address in "${ssh_hosts[@]}"; do
+  ready=false
+  for attempt in $(seq 1 60); do
+    if ssh "${ssh_options[@]}" "root@$address" true >/dev/null 2>&1; then ready=true; break; fi
+    sleep 5
+  done
+  [[ "$ready" == true ]] || die "SSH did not become ready: $address"
+done
+
+ANSIBLE_CONFIG="$repo_root/ansible/ansible.cfg" \
+  "$ansible_playbook" -i "$inventory_file" "$repo_root/ansible/site.yml"
+primary_host=$(jq -r '.all.children.k3s_primary.hosts | to_entries[0].value.ansible_host' "$inventory_file")
+export RUNNER_HOST="root@$primary_host"
+configure_github
+install_scale_sets
+verify_cluster "$inventory_file"
+
+log "dispatching $SMOKE_WORKFLOW in $SMOKE_REPOSITORY"
+previous_run_id=$(gh run list --repo "$SMOKE_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
+  --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+gh workflow run "$SMOKE_WORKFLOW" --repo "$SMOKE_REPOSITORY" --ref main
+run_id=
+for attempt in $(seq 1 30); do
+  run_id=$(gh run list --repo "$SMOKE_REPOSITORY" --workflow "$SMOKE_WORKFLOW" \
+    --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [[ -n "$run_id" && "$run_id" != "$previous_run_id" ]] && break
+  sleep 2
+done
+[[ -n "$run_id" && "$run_id" != "$previous_run_id" ]] || die "dispatched smoke workflow did not appear"
+gh run watch "$run_id" --repo "$SMOKE_REPOSITORY" --exit-status --interval 3
+
+current_runners=1
+for attempt in $(seq 1 60); do
+  current_runners=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+    "kubectl get autoscalingrunnersets.actions.github.com -A -o json | jq '[.items[].status.currentRunners // 0] | add // 0'")
+  [[ "$current_runners" -eq 0 ]] && break
+  sleep 2
+done
+[[ "$current_runners" -eq 0 ]] || die "runner scale sets did not return to zero"
+log "$platform infrastructure, cluster, ARC, smoke test, and scale-to-zero passed"

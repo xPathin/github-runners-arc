@@ -1,0 +1,370 @@
+---
+- name: Harden and prepare every runner node
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require Debian-compatible nodes
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == "Debian"
+          - ansible_facts.architecture == "x86_64"
+        fail_msg: "The deterministic cluster path currently supports Debian-compatible x86_64 nodes."
+
+    - name: Install node dependencies
+      ansible.builtin.apt:
+        name:
+          - apt-listchanges
+          - ca-certificates
+          - curl
+          - jq
+          - nftables
+          - openssl
+          - qemu-guest-agent
+          - tar
+          - unattended-upgrades
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Read the node timezone
+      ansible.builtin.command: timedatectl show --property=Timezone --value
+      register: current_timezone
+      changed_when: false
+
+    - name: Set node timezone
+      ansible.builtin.command: "timedatectl set-timezone {{ runner_timezone }}"
+      when: current_timezone.stdout != runner_timezone
+
+    - name: Install key-only SSH policy
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/90-github-runners.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          PermitRootLogin prohibit-password
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          AuthenticationMethods publickey
+      register: ssh_policy
+
+    - name: Validate the SSH configuration
+      ansible.builtin.command: sshd -t
+      changed_when: false
+
+    - name: Reload SSH after policy changes
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+      when: ssh_policy.changed
+
+    - name: Install the runner-node firewall
+      ansible.builtin.template:
+        src: templates/nftables.conf.j2
+        dest: /etc/nftables.conf
+        owner: root
+        group: root
+        mode: "0600"
+      register: firewall_policy
+
+    - name: Validate the firewall policy
+      ansible.builtin.command: nft --check --file /etc/nftables.conf
+      changed_when: false
+
+    - name: Enable and reload the firewall
+      ansible.builtin.systemd_service:
+        name: nftables
+        enabled: true
+        state: "{{ 'restarted' if firewall_policy.changed else 'started' }}"
+
+    - name: Enable unattended security updates
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+
+    - name: Start the guest agent when available
+      ansible.builtin.systemd_service:
+        name: qemu-guest-agent
+        state: started
+      failed_when: false
+
+- name: Initialize the first K3s server
+  hosts: k3s_primary
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Configure the first K3s server
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          write-kubeconfig-mode: "0600"
+          disable:
+            - traefik
+            - servicelb
+          secrets-encryption: true
+          cluster-cidr: "{{ pod_cidr }}"
+          service-cidr: "{{ service_cidr }}"
+          node-ip: "{{ internal_ip }}"
+          advertise-address: "{{ internal_ip }}"
+          tls-san:
+            - "{{ k3s_registration_address }}"
+          {% if groups['k3s_servers'] | length >= 3 %}
+          cluster-init: true
+          {% endif %}
+      register: first_server_config
+
+    - name: Read the current K3s version
+      ansible.builtin.command: k3s --version
+      register: current_k3s
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned K3s installer
+      ansible.builtin.get_url:
+        url: "{{ k3s_install_url }}"
+        dest: /usr/local/src/k3s-install.sh
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "sha256:{{ k3s_install_sha256 }}"
+
+    - name: Install or reconcile the first K3s server
+      ansible.builtin.command: /usr/local/src/k3s-install.sh
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+        INSTALL_K3S_EXEC: server
+      when: first_server_config.changed or current_k3s.rc != 0 or k3s_version not in current_k3s.stdout
+
+    - name: Ensure the first K3s server is running
+      ansible.builtin.systemd_service:
+        name: k3s
+        enabled: true
+        state: started
+
+    - name: Wait for the first Kubernetes API
+      ansible.builtin.wait_for:
+        host: "{{ internal_ip }}"
+        port: 6443
+        timeout: 180
+
+    - name: Read the K3s join token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: k3s_token_file
+      no_log: true
+
+    - name: Retain the join token for the remaining nodes
+      ansible.builtin.set_fact:
+        k3s_join_token: "{{ k3s_token_file.content | b64decode | trim }}"
+      no_log: true
+
+- name: Join additional K3s servers
+  hosts: k3s_additional_servers
+  serial: 1
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Configure an additional K3s server
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          server: "https://{{ k3s_registration_address }}:6443"
+          token: "{{ hostvars[groups['k3s_primary'][0]].k3s_join_token }}"
+          write-kubeconfig-mode: "0600"
+          disable:
+            - traefik
+            - servicelb
+          secrets-encryption: true
+          cluster-cidr: "{{ pod_cidr }}"
+          service-cidr: "{{ service_cidr }}"
+          node-ip: "{{ internal_ip }}"
+          advertise-address: "{{ internal_ip }}"
+          tls-san:
+            - "{{ k3s_registration_address }}"
+      register: additional_server_config
+      no_log: true
+
+    - name: Read the current K3s version
+      ansible.builtin.command: k3s --version
+      register: current_k3s
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned K3s installer
+      ansible.builtin.get_url:
+        url: "{{ k3s_install_url }}"
+        dest: /usr/local/src/k3s-install.sh
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "sha256:{{ k3s_install_sha256 }}"
+
+    - name: Install or reconcile the additional K3s server
+      ansible.builtin.command: /usr/local/src/k3s-install.sh
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+        INSTALL_K3S_EXEC: server
+      when: additional_server_config.changed or current_k3s.rc != 0 or k3s_version not in current_k3s.stdout
+
+    - name: Ensure the additional K3s server is running
+      ansible.builtin.systemd_service:
+        name: k3s
+        enabled: true
+        state: started
+
+- name: Join K3s agents
+  hosts: k3s_agents
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Configure a K3s agent
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          server: "https://{{ k3s_registration_address }}:6443"
+          token: "{{ hostvars[groups['k3s_primary'][0]].k3s_join_token }}"
+          node-ip: "{{ internal_ip }}"
+      register: agent_config
+      no_log: true
+
+    - name: Read the current K3s version
+      ansible.builtin.command: k3s --version
+      register: current_k3s
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned K3s installer
+      ansible.builtin.get_url:
+        url: "{{ k3s_install_url }}"
+        dest: /usr/local/src/k3s-install.sh
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "sha256:{{ k3s_install_sha256 }}"
+
+    - name: Install or reconcile the K3s agent
+      ansible.builtin.command: /usr/local/src/k3s-install.sh
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+        INSTALL_K3S_EXEC: agent
+      when: agent_config.changed or current_k3s.rc != 0 or k3s_version not in current_k3s.stdout
+
+    - name: Ensure the K3s agent is running
+      ansible.builtin.systemd_service:
+        name: k3s-agent
+        enabled: true
+        state: started
+
+- name: Install Helm and the ARC controller
+  hosts: k3s_primary
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the current Helm version
+      ansible.builtin.command: helm version --short
+      register: current_helm
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned Helm archive
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        mode: "0600"
+        checksum: "sha256:{{ helm_sha256 }}"
+      when: current_helm.rc != 0 or helm_version not in current_helm.stdout
+
+    - name: Extract the pinned Helm archive
+      ansible.builtin.unarchive:
+        src: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp
+        remote_src: true
+      when: current_helm.rc != 0 or helm_version not in current_helm.stdout
+
+    - name: Install the pinned Helm binary
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        owner: root
+        group: root
+        mode: "0755"
+        remote_src: true
+      when: current_helm.rc != 0 or helm_version not in current_helm.stdout
+
+    - name: Configure root's kubeconfig
+      ansible.builtin.file:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: /root/.kube/config
+        state: link
+        force: true
+
+    - name: Wait for every Kubernetes node
+      ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=300s
+      changed_when: false
+
+    - name: Read the installed ARC controller release
+      ansible.builtin.command: helm list --namespace arc-systems --filter '^arc$' --output json
+      register: installed_arc_controller
+      changed_when: false
+
+    - name: Reconcile the ARC controller when its chart changed
+      ansible.builtin.command:
+        argv:
+          - helm
+          - upgrade
+          - --install
+          - arc
+          - --namespace
+          - arc-systems
+          - --create-namespace
+          - --version
+          - "{{ arc_chart_version }}"
+          - --wait
+          - --timeout
+          - 5m
+          - oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
+      register: arc_controller
+      changed_when: "'has been upgraded' in arc_controller.stdout or 'has been installed' in arc_controller.stdout"
+      when: "'gha-runner-scale-set-controller-' + arc_chart_version not in installed_arc_controller.stdout"
+
+    - name: Verify encrypted Kubernetes secrets
+      ansible.builtin.command: k3s secrets-encrypt status
+      changed_when: false

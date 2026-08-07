@@ -118,18 +118,28 @@ load_scale_set_records() {
 
 load_app_credentials() {
   local credentials_file=${RUNNER_SECRETS_FILE:-$repo_root/secrets/apps.env}
-  [[ -f "$credentials_file" ]] || die "missing $credentials_file; copy secrets/apps.env.example and fill it in"
-
-  # shellcheck disable=SC1090
-  source "$credentials_file"
+  if [[ -f "$credentials_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$credentials_file"
+  elif [[ -z "${GITHUB_APP_ID:-}" ]]; then
+    die "missing $credentials_file and GITHUB_APP_ID is not present in the environment"
+  fi
 
   : "${GITHUB_APP_ID:?GITHUB_APP_ID is required}"
-  : "${GITHUB_APP_PEM:?GITHUB_APP_PEM is required}"
-
   [[ "$GITHUB_APP_ID" =~ ^[0-9]+$ ]] || die "GITHUB_APP_ID must be numeric"
 
-  if [[ "$GITHUB_APP_PEM" != /* ]]; then
-    GITHUB_APP_PEM="$repo_root/$GITHUB_APP_PEM"
+  if [[ -n "${GITHUB_APP_PRIVATE_KEY:-}" ]]; then
+    GITHUB_APP_PEM=$(mktemp "${TMPDIR:-/tmp}/github-runners-app.XXXXXX.pem")
+    chmod 0600 "$GITHUB_APP_PEM"
+    printf '%s\n' "$GITHUB_APP_PRIVATE_KEY" > "$GITHUB_APP_PEM"
+    unset GITHUB_APP_PRIVATE_KEY
+    trap 'rm -f -- "${GITHUB_APP_PEM:-}"' EXIT
+  else
+    : "${GITHUB_APP_PEM:?GITHUB_APP_PEM or GITHUB_APP_PRIVATE_KEY is required}"
+
+    if [[ "$GITHUB_APP_PEM" != /* ]]; then
+      GITHUB_APP_PEM="$repo_root/$GITHUB_APP_PEM"
+    fi
   fi
   [[ -f "$GITHUB_APP_PEM" ]] || die "GitHub App PEM not found: $GITHUB_APP_PEM"
 }
@@ -194,4 +204,146 @@ wait_for_ssh() {
   done
 
   die "SSH did not become ready: $target"
+}
+
+configure_github() {
+  local account account_type organization group_id
+  need_command gh
+  gh auth status >/dev/null
+  load_allowed_accounts
+  for account in "${ALLOWED_ACCOUNT_LIST[@]}"; do
+    account_type=$(gh api "/users/$account" --jq .type)
+    if [[ "$account_type" != Organization ]]; then
+      log "skipping runner-group configuration for personal account $account"
+      continue
+    fi
+    organization=$account
+    group_id=$(gh api "/orgs/$organization/actions/runner-groups" \
+      --jq ".runner_groups[] | select(.name == \"$RUNNER_GROUP\") | .id" | head -n1)
+    if [[ -z "$group_id" ]]; then
+      log "creating $organization/$RUNNER_GROUP"
+      gh api --method POST "/orgs/$organization/actions/runner-groups" \
+        --raw-field name="$RUNNER_GROUP" --raw-field visibility=all \
+        -F allows_public_repositories=false >/dev/null
+    else
+      log "reconciling $organization/$RUNNER_GROUP"
+      gh api --method PATCH "/orgs/$organization/actions/runner-groups/$group_id" \
+        --raw-field name="$RUNNER_GROUP" --raw-field visibility=all \
+        -F allows_public_repositories=false >/dev/null
+    fi
+  done
+  log "organization runner groups are private-repository-only"
+}
+
+import_app_secret() {
+  local namespace=$1 secret_name=$2 installation_id=$3
+  log "updating the GitHub App credential in $namespace"
+  ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+    "set -Eeuo pipefail
+     kubectl create namespace '$namespace' --dry-run=client -o yaml | kubectl apply -f -
+     kubectl label namespace '$namespace' app.kubernetes.io/part-of=arc app.kubernetes.io/managed-by=github-runners-arc --overwrite
+     umask 077
+     key_file=\$(mktemp /run/ensombl-runners.XXXXXX.pem)
+     trap 'rm -f \"\$key_file\"' EXIT
+     tee \"\$key_file\" >/dev/null
+     kubectl create secret generic '$secret_name' --namespace '$namespace' \
+       --from-literal=github_app_id='$GITHUB_APP_ID' \
+       --from-literal=github_app_installation_id='$installation_id' \
+       --from-file=github_app_private_key=\"\$key_file\" \
+       --dry-run=client -o yaml | kubectl apply -f -" < "$GITHUB_APP_PEM"
+}
+
+verify_installation_permission() {
+  local account=$1 scope=$2 required_permission installation
+  [[ "$scope" == organization ]] && required_permission=organization_self_hosted_runners || required_permission=administration
+  installation=$(github_app_installations | jq -c --arg account "$account" \
+    '.[] | select((.account.login | ascii_downcase) == ($account | ascii_downcase) and .suspended_at == null)')
+  [[ -n "$installation" ]] || die "no active GitHub App installation found for $account"
+  [[ $(jq -r --arg permission "$required_permission" '.permissions[$permission] // "none"' <<< "$installation") == write ]] || \
+    die "$account requires GitHub App $required_permission permission set to write"
+}
+
+install_scale_sets() {
+  local record account target scope namespace scale_set secret_name values_file installation_id
+  local values_name values_hash current_values_hash current_chart
+  local -a deploy_records=() desired_releases=()
+  for command in ssh scp curl jq openssl sha256sum; do need_command "$command"; done
+  load_app_credentials
+  load_scale_set_records
+  wait_for_ssh "$RUNNER_HOST" 10
+  ssh "${ssh_options[@]}" "$RUNNER_HOST" 'install -d -m 0700 /root/arc'
+
+  for record in "${SCALE_SET_RECORDS[@]}"; do
+    IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$record"
+    installation_id=$(github_app_installation_id "$account")
+    verify_installation_permission "$account" "$scope"
+    deploy_records+=("$record|$installation_id")
+  done
+
+  for record in "${deploy_records[@]}"; do
+    IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
+    import_app_secret "$namespace" "$secret_name" "$installation_id"
+    values_name=$(basename -- "$values_file")
+    values_hash=$(sha256sum "$values_file" | awk '{ print $1 }')
+    scp -q "$values_file" "$RUNNER_HOST:/root/arc/$values_name"
+    current_values_hash=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+      "kubectl get namespace '$namespace' -o json | jq -r '.metadata.annotations[\"github-runners-arc/values-sha256\"] // empty'")
+    current_chart=$(ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+      "helm list -n '$namespace' -f '^${scale_set}$' -o json | jq -r '.[0].chart // empty'")
+    if [[ "$current_values_hash" != "$values_hash" || "$current_chart" != "gha-runner-scale-set-$ARC_CHART_VERSION" ]]; then
+      log "reconciling scale set $scale_set for $target"
+      ssh "${ssh_options[@]}" "$RUNNER_HOST" helm upgrade --install "$scale_set" \
+        oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+        --version "$ARC_CHART_VERSION" --namespace "$namespace" \
+        --values "/root/arc/$values_name" --wait --timeout 5m
+      ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+        "kubectl annotate namespace '$namespace' github-runners-arc/values-sha256='$values_hash' --overwrite" >/dev/null
+    fi
+    desired_releases+=("$namespace/$scale_set")
+  done
+
+  ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- "${desired_releases[@]}" <<'REMOTE'
+set -Eeuo pipefail
+declare -A desired=() desired_namespaces=()
+for record in "$@"; do desired["$record"]=1; desired_namespaces["${record%%/*}"]=1; done
+mapfile -t namespaces < <(kubectl get ns -l app.kubernetes.io/managed-by=github-runners-arc -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+for namespace in "${namespaces[@]}"; do
+  mapfile -t releases < <(helm list -n "$namespace" -q)
+  for release in "${releases[@]}"; do
+    [[ -n "${desired[$namespace/$release]:-}" ]] || helm uninstall "$release" -n "$namespace" --wait --timeout 5m
+  done
+  [[ -n "${desired_namespaces[$namespace]:-}" || -n $(helm list -n "$namespace" -q) ]] || kubectl delete ns "$namespace" --wait --timeout=5m
+done
+REMOTE
+
+  for record in "${deploy_records[@]}"; do
+    IFS='|' read -r account target scope namespace scale_set secret_name values_file installation_id <<< "$record"
+    ssh "${ssh_options[@]}" "$RUNNER_HOST" \
+      "kubectl wait --for=condition=Ready pod -n arc-systems \
+       --selector 'actions.github.com/scale-set-name=$scale_set' --timeout=120s"
+  done
+  log "allowlisted runner scale sets are registered"
+}
+
+manage_installation() {
+  local action=${1:-status} target=${2:-} confirmation=${3:-}
+  local account installation_id app_jwt api_url
+  local -a headers
+  load_app_credentials
+  account=$(canonical_allowed_account "$target") || \
+    die "usage: ./runnerctl access {status|suspend|resume|uninstall} ACCOUNT [--confirm-uninstall]"
+  installation_id=$(github_app_installation_id "$account" any)
+  app_jwt=$(github_app_jwt)
+  api_url="https://api.github.com/app/installations/${installation_id}"
+  headers=(-H 'Accept: application/vnd.github+json' -H "Authorization: Bearer $app_jwt" -H "X-GitHub-Api-Version: $GITHUB_API_VERSION")
+  case "$action" in
+    status) curl -fsSL "${headers[@]}" "$api_url" | jq '{account: .account.login, suspended_at, permissions}' ;;
+    suspend) curl -fsSL -X PUT "${headers[@]}" "$api_url/suspended"; log "$account suspended" ;;
+    resume) curl -fsSL -X DELETE "${headers[@]}" "$api_url/suspended"; log "$account resumed" ;;
+    uninstall)
+      [[ "$confirmation" == --confirm-uninstall ]] || die "uninstall requires --confirm-uninstall"
+      curl -fsSL -X DELETE "${headers[@]}" "$api_url"; log "$account uninstalled"
+      ;;
+    *) die "unknown access action: $action" ;;
+  esac
 }

@@ -2,6 +2,8 @@
 secrets/*
 !secrets/README.md
 !secrets/apps.env.example
+!secrets/proxmox.env.example
+!secrets/hetzner.env.example
 .env
 *.pem
 *.key
@@ -11,3 +13,11 @@ secrets/*
 *.log
 *.tmp
 kubeconfig*
+.tools/
+.state/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars.local
+terraform/**/.terraform/
+ansible/inventory.generated.json
