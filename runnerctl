@@ -14,6 +14,7 @@ set +a
 source "$repo_root/scripts/lib.sh"
 # shellcheck source=scripts/infra.sh
 source "$repo_root/scripts/infra.sh"
+trap cleanup_temp_secrets EXIT
 
 usage() {
   cat >&2 <<'EOF'

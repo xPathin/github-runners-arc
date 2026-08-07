@@ -18,7 +18,16 @@ locals {
   nodes = merge(local.servers, local.agents)
 }
 
+resource "terraform_data" "identity" {
+  input = {
+    deployment_id = var.deployment_id
+    platform      = "hetzner"
+  }
+}
+
 resource "hcloud_network" "cluster" {
+  depends_on = [terraform_data.identity]
+
   name     = var.cluster_name
   ip_range = var.network_cidr
 }
@@ -31,6 +40,8 @@ resource "hcloud_network_subnet" "cluster" {
 }
 
 resource "hcloud_ssh_key" "operator" {
+  depends_on = [terraform_data.identity]
+
   for_each = {
     for key in var.ssh_public_keys : substr(sha256(trimspace(key)), 0, 12) => trimspace(key)
   }
@@ -40,6 +51,8 @@ resource "hcloud_ssh_key" "operator" {
 }
 
 resource "hcloud_firewall" "cluster" {
+  depends_on = [terraform_data.identity]
+
   name = var.cluster_name
   labels = {
     managed-by = "opentofu"

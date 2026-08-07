@@ -37,11 +37,15 @@ load_deployment_id() {
     die "config/deployment-id must contain a UUID"
 }
 
-validate_cluster_cidrs() {
-  local name cidr address prefix octet value mask
-  local -a octets=() starts=() ends=()
-  for name in POD_CIDR SERVICE_CIDR; do
-    cidr=${!name:-}
+cleanup_temp_secrets() {
+  [[ -z "${GITHUB_APP_PEM_TEMP:-}" ]] || rm -f -- "$GITHUB_APP_PEM_TEMP"
+  [[ -z "${STATE_SSE_KEY_FILE:-}" ]] || rm -f -- "$STATE_SSE_KEY_FILE"
+}
+
+ipv4_cidr_range() {
+  local name=$1 cidr=$2 address prefix octet value mask
+  local -a octets=()
+
     [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || \
       die "$name must be an IPv4 CIDR"
     address=${cidr%/*}
@@ -51,10 +55,29 @@ validate_cluster_cidrs() {
     ((prefix <= 32)) || die "$name must be an IPv4 CIDR"
     value=$(((10#${octets[0]} << 24) | (10#${octets[1]} << 16) | (10#${octets[2]} << 8) | 10#${octets[3]}))
     mask=$((prefix == 0 ? 0 : (0xffffffff << (32 - prefix)) & 0xffffffff))
-    starts+=("$((value & mask))")
-    ends+=("$(((value & mask) | (0xffffffff ^ mask)))")
-  done
-  ((starts[0] > ends[1] || starts[1] > ends[0])) || die "POD_CIDR and SERVICE_CIDR must not overlap"
+  printf '%s %s\n' "$((value & mask))" "$(((value & mask) | (0xffffffff ^ mask)))"
+}
+
+cidr_ranges_overlap() {
+  (($1 <= $4 && $3 <= $2))
+}
+
+validate_cluster_cidrs() {
+  local pod_start pod_end service_start service_end provider_start provider_end provider_cidr
+
+  read -r pod_start pod_end < <(ipv4_cidr_range POD_CIDR "${POD_CIDR:-}")
+  read -r service_start service_end < <(ipv4_cidr_range SERVICE_CIDR "${SERVICE_CIDR:-}")
+  ! cidr_ranges_overlap "$pod_start" "$pod_end" "$service_start" "$service_end" || \
+    die "POD_CIDR and SERVICE_CIDR must not overlap"
+
+  while IFS= read -r provider_cidr; do
+    read -r provider_start provider_end < <(ipv4_cidr_range "provider network" "$provider_cidr")
+    ! cidr_ranges_overlap "$pod_start" "$pod_end" "$provider_start" "$provider_end" || \
+      die "POD_CIDR overlaps provider network $provider_cidr"
+    ! cidr_ranges_overlap "$service_start" "$service_end" "$provider_start" "$provider_end" || \
+      die "SERVICE_CIDR overlaps provider network $provider_cidr"
+  done < <(awk -F'"' '$1 ~ /^(network_cidr|subnet_cidr|[[:space:]]*cloud_init_ip)[[:space:]]*=/ { print $2 }' \
+    "$repo_root/terraform/proxmox/environment.tfvars" "$repo_root/terraform/hetzner/environment.tfvars")
 }
 
 load_control_repository() {
@@ -115,6 +138,9 @@ load_scale_set_records() {
   SCALE_SET_RECORDS=()
 
   while IFS= read -r values_file; do
+    "$repo_root/.tools/ansible/bin/python" -c \
+      'import sys, yaml; assert isinstance(yaml.safe_load(open(sys.argv[1])), dict)' \
+      "$values_file" 2>/dev/null || die "invalid YAML in $values_file"
     github_url=$(awk '$1 == "githubConfigUrl:" { print $2 }' "$values_file")
     [[ "$github_url" != current-repository ]] || github_url="https://github.com/$CONTROL_REPOSITORY"
     scale_set=$(awk '$1 == "runnerScaleSetName:" { print $2 }' "$values_file")
@@ -180,10 +206,10 @@ load_app_credentials() {
 
   if [[ -n "${GITHUB_APP_PRIVATE_KEY:-}" ]]; then
     GITHUB_APP_PEM=$(mktemp "${TMPDIR:-/tmp}/github-runners-app.XXXXXX.pem")
+    GITHUB_APP_PEM_TEMP=$GITHUB_APP_PEM
     chmod 0600 "$GITHUB_APP_PEM"
     printf '%s\n' "$GITHUB_APP_PRIVATE_KEY" > "$GITHUB_APP_PEM"
     unset GITHUB_APP_PRIVATE_KEY
-    trap 'rm -f -- "${GITHUB_APP_PEM:-}"' EXIT
   else
     : "${GITHUB_APP_PEM:?GITHUB_APP_PEM or GITHUB_APP_PRIVATE_KEY is required}"
 

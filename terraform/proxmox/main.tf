@@ -1,4 +1,13 @@
+resource "terraform_data" "identity" {
+  input = {
+    deployment_id = var.deployment_id
+    platform      = "proxmox"
+  }
+}
+
 resource "proxmox_download_file" "debian_cloud_image" {
+  depends_on = [terraform_data.identity]
+
   content_type       = "import"
   datastore_id       = var.image_datastore
   node_name          = var.proxmox_node_name

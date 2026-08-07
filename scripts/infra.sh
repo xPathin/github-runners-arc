@@ -222,7 +222,6 @@ state_aws_args() {
   STATE_SSE_ARGS=()
   if [[ "${STATE_S3_REQUIRE_SSE_C:-false}" == true ]]; then
     STATE_SSE_KEY_FILE=$(mktemp)
-    trap 'rm -f -- "${STATE_SSE_KEY_FILE:-}"' EXIT
     printf '%s' "$AWS_SSE_CUSTOMER_KEY" | openssl base64 -d -A > "$STATE_SSE_KEY_FILE"
     [[ $(wc -c < "$STATE_SSE_KEY_FILE") -eq 32 ]] || die "AWS_SSE_CUSTOMER_KEY must decode to 32 bytes"
     STATE_SSE_ARGS+=(--sse-customer-algorithm AES256 --sse-customer-key "fileb://$STATE_SSE_KEY_FILE")
@@ -307,10 +306,18 @@ platform_state_file_is_valid() {
   local platform=$2
 
   jq -e --arg platform "$platform" --arg deployment_id "$deployment_id" '
-    .lineage != null and
-    .outputs.deployment_id.value == $deployment_id and
-    (.outputs.nodes.value | type) == "object" and
-    ([.outputs.nodes.value[]?.platform] | all(. == $platform))
+    .lineage != null and (
+      (
+        .outputs.deployment_id.value == $deployment_id and
+        (.outputs.nodes.value | type) == "object" and
+        ([.outputs.nodes.value[]?.platform] | all(. == $platform))
+      ) or
+      ([.resources[]? |
+        select(.mode == "managed" and .type == "terraform_data" and .name == "identity") |
+        .instances[]?.attributes.input |
+        select(.deployment_id == $deployment_id and .platform == $platform)
+      ] | length) == 1
+    )
   ' "$state_file" >/dev/null
 }
 
