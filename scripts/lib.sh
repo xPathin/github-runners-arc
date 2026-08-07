@@ -401,6 +401,7 @@ install_scale_sets() {
   local values_name
   local -a desired_releases=()
   for command in ssh curl jq openssl; do need_command "$command"; done
+  [[ "$ARC_RUNNER_IMAGE" == *@sha256:* ]] || die "ARC runner image must be digest-pinned"
   [[ "${#VERIFIED_SCALE_SET_RECORDS[@]}" -gt 0 ]] || die "GitHub App preflight was not run"
   wait_for_ssh "$RUNNER_HOST" 10
   ssh "${ssh_options[@]}" "$RUNNER_HOST" 'install -d -m 0700 /root/arc'
@@ -415,7 +416,8 @@ install_scale_sets() {
     log "reconciling scale set $scale_set for $target"
     ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
       "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
-      "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
+      "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" \
+      "$ARC_RUNNER_IMAGE" <<'REMOTE'
 set -Eeuo pipefail
 current_scale_set=$(helm get values "$1" -n "$3" --all -o json 2>/dev/null | jq -r '.runnerScaleSetName // empty' || true)
 if [[ -n "$current_scale_set" && "$current_scale_set" != "$5" ]] && \
@@ -436,6 +438,7 @@ helm upgrade --install "$1" \
   --version "$2" --namespace "$3" --values "$4" \
   --set-string "runnerScaleSetName=$5" \
   --set-string "githubConfigUrl=$7" \
+  --set-string "template.spec.containers[0].image=$8" \
   --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
   --wait --timeout 5m
 REMOTE

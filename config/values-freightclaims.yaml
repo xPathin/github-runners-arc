@@ -4,7 +4,7 @@ runnerScaleSetName: arc-freightclaims-runners
 runnerGroup: private-runners
 
 minRunners: 0
-maxRunners: 2
+maxRunners: 4
 
 containerMode:
   type: dind

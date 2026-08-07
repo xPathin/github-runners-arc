@@ -2,6 +2,7 @@
 
 Ephemeral GitHub Actions runners on Proxmox or Hetzner. OpenTofu creates
 machines; Ansible installs k3s; ARC creates one Docker runner pod per job.
+Runner pods use the pinned Ubuntu 24.04 image built by this repository.
 
 ## Use
 
