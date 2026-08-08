@@ -30,6 +30,13 @@ just setup --hetzner
 Each setup reconciles infrastructure, runs one job on that provider, then
 checks that runners return to zero.
 
+## Runner image
+
+ARC pulls the runner image anonymously, so its GHCR package must be public.
+Under a new repository owner, run the **Runner image** workflow, make the
+`github-runners-ubuntu-24.04` package public, then copy its published digest to
+`ARC_RUNNER_IMAGE_DIGEST` in `versions.sh` before setup.
+
 ## GitHub App
 
 Create `Ensombl Runners` with webhooks disabled and these write permissions:

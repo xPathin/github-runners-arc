@@ -478,6 +478,7 @@ validate_repo() {
   load_control_repository
   [[ "$ARC_RUNNER_BASE_IMAGE" == *@sha256:* && "$ARC_RUNNER_IMAGE" == *@sha256:* ]] || \
     die "runner images must be digest-pinned"
+  ipv4_network_cidr "PROXMOX_MANAGEMENT_CIDR" "${PROXMOX_MANAGEMENT_CIDR:-}" >/dev/null
   validate_cluster_cidrs
   ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
   load_deployment_id
