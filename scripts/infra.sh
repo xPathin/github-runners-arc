@@ -185,6 +185,14 @@ verify_cluster() {
        systemctl is-system-running
        test -z \"\$(systemctl --failed --no-legend)\"
        systemctl is-active ssh nftables '$service'"
+    if [[ "$platform" == proxmox ]]; then
+      ssh "${ssh_options[@]}" "root@$address" \
+        "set -Eeuo pipefail
+         systemctl is-active wg-quick@arc-sg
+         ip route get '$PROXMOX_MANAGEMENT_HOST' | grep -q 'dev eth0'
+         curl -4fsS --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 \
+           https://www.cloudflare.com/cdn-cgi/trace | grep -q '^loc=SG$'"
+    fi
   done
 
   ssh "${ssh_options[@]}" "root@$primary" \
@@ -197,10 +205,15 @@ verify_cluster() {
   for scale_record in "${SCALE_SET_RECORDS[@]}"; do
     IFS='|' read -r account target scope namespace scale_set secret_name values_file <<< "$scale_record"
     registered_scale_set="$scale_set-$platform"
-    ssh "${ssh_options[@]}" "root@$primary" bash -s -- "$namespace" "$scale_set" "$registered_scale_set" <<'REMOTE'
+    ssh "${ssh_options[@]}" "root@$primary" bash -s -- \
+      "$namespace" "$scale_set" "$registered_scale_set" "$ARC_RUNNER_IMAGE" <<'REMOTE'
 set -Eeuo pipefail
 helm status "$2" --namespace "$1" >/dev/null
 kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" >/dev/null
+test "$(kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" -o json | \
+  jq -r '.spec.template.spec.containers[] | select(.name == "runner").image')" = "$4"
+test "$(kubectl get autoscalingrunnerset.actions.github.com "$3" --namespace "$1" -o json | \
+  jq -c '.spec.template.spec.containers[] | select(.name == "runner").command')" = '["/home/runner/run.sh"]'
 for attempt in $(seq 1 60); do
   [[ $(kubectl get pod --namespace arc-systems -l "actions.github.com/scale-set-name=$3" -o name | wc -l) -gt 0 ]] && break
   sleep 2
@@ -462,6 +475,10 @@ validate_repo() {
   local ansible_playbook="$repo_root/.tools/ansible/bin/ansible-playbook"
   local script platform validation_dir
   for script in "$repo_root/runnerctl" "$repo_root"/scripts/*.sh; do bash -n "$script"; done
+  load_control_repository
+  [[ "$ARC_RUNNER_BASE_IMAGE" == *@sha256:* && "$ARC_RUNNER_IMAGE" == *@sha256:* ]] || \
+    die "runner images must be digest-pinned"
+  ipv4_network_cidr "PROXMOX_MANAGEMENT_CIDR" "${PROXMOX_MANAGEMENT_CIDR:-}" >/dev/null
   validate_cluster_cidrs
   ssh-keygen -l -f "$repo_root/config/authorized_keys" >/dev/null
   load_deployment_id

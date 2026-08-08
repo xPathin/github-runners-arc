@@ -30,7 +30,12 @@ jobs:
           set -euxo pipefail
           nproc
           free -h
+          node --version
+          npm --version
+          git lfs version
+          python3 --version
           docker version
+          docker compose version
           for attempt in 1 2 3; do
             docker pull hello-world && break
             [[ "$attempt" == 3 ]] && exit 1

@@ -40,6 +40,7 @@ load_deployment_id() {
 cleanup_temp_secrets() {
   [[ -z "${GITHUB_APP_PEM_TEMP:-}" ]] || rm -f -- "$GITHUB_APP_PEM_TEMP"
   [[ -z "${STATE_SSE_KEY_FILE:-}" ]] || rm -f -- "$STATE_SSE_KEY_FILE"
+  [[ -z "${PROXMOX_WIREGUARD_CONFIG_FILE:-}" ]] || rm -f -- "$PROXMOX_WIREGUARD_CONFIG_FILE"
 }
 
 ipv4_cidr_range() {
@@ -56,6 +57,18 @@ ipv4_cidr_range() {
     value=$(((10#${octets[0]} << 24) | (10#${octets[1]} << 16) | (10#${octets[2]} << 8) | 10#${octets[3]}))
     mask=$((prefix == 0 ? 0 : (0xffffffff << (32 - prefix)) & 0xffffffff))
   printf '%s %s\n' "$((value & mask))" "$(((value & mask) | (0xffffffff ^ mask)))"
+}
+
+ipv4_network_cidr() {
+  local name=$1 cidr=$2 network prefix
+  read -r network _ < <(ipv4_cidr_range "$name" "$cidr")
+  prefix=${cidr#*/}
+  printf '%d.%d.%d.%d/%d\n' \
+    "$(((network >> 24) & 255))" \
+    "$(((network >> 16) & 255))" \
+    "$(((network >> 8) & 255))" \
+    "$((network & 255))" \
+    "$prefix"
 }
 
 cidr_ranges_overlap() {
@@ -81,11 +94,14 @@ validate_cluster_cidrs() {
 }
 
 load_control_repository() {
+  local owner
   if [[ -z "${CONTROL_REPOSITORY:-}" ]]; then
     need_command gh
     CONTROL_REPOSITORY=$(cd "$repo_root" && gh repo view --json nameWithOwner --jq .nameWithOwner)
   fi
   [[ "$CONTROL_REPOSITORY" == */* ]] || die "CONTROL_REPOSITORY must be OWNER/REPOSITORY"
+  owner=${CONTROL_REPOSITORY%%/*}
+  ARC_RUNNER_IMAGE="ghcr.io/${owner,,}/github-runners-ubuntu-24.04@$ARC_RUNNER_IMAGE_DIGEST"
 }
 
 load_allowed_accounts() {
@@ -401,6 +417,7 @@ install_scale_sets() {
   local values_name
   local -a desired_releases=()
   for command in ssh curl jq openssl; do need_command "$command"; done
+  [[ "$ARC_RUNNER_IMAGE" == *@sha256:* ]] || die "ARC runner image must be digest-pinned"
   [[ "${#VERIFIED_SCALE_SET_RECORDS[@]}" -gt 0 ]] || die "GitHub App preflight was not run"
   wait_for_ssh "$RUNNER_HOST" 10
   ssh "${ssh_options[@]}" "$RUNNER_HOST" 'install -d -m 0700 /root/arc'
@@ -415,7 +432,8 @@ install_scale_sets() {
     log "reconciling scale set $scale_set for $target"
     ssh "${ssh_options[@]}" "$RUNNER_HOST" bash -s -- \
       "$scale_set" "$ARC_CHART_VERSION" "$namespace" "/root/arc/$values_name" \
-      "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" <<'REMOTE'
+      "$registered_scale_set" "arc-platform-$platform" "https://github.com/$target" \
+      "$ARC_RUNNER_IMAGE" <<'REMOTE'
 set -Eeuo pipefail
 current_scale_set=$(helm get values "$1" -n "$3" --all -o json 2>/dev/null | jq -r '.runnerScaleSetName // empty' || true)
 if [[ -n "$current_scale_set" && "$current_scale_set" != "$5" ]] && \
@@ -436,6 +454,9 @@ helm upgrade --install "$1" \
   --version "$2" --namespace "$3" --values "$4" \
   --set-string "runnerScaleSetName=$5" \
   --set-string "githubConfigUrl=$7" \
+  --set-string "template.spec.containers[0].name=runner" \
+  --set-string "template.spec.containers[0].image=$8" \
+  --set-json 'template.spec.containers[0].command=["/home/runner/run.sh"]' \
   --set-json "scaleSetLabels=[\"$1\",\"$6\"]" \
   --wait --timeout 5m
 REMOTE

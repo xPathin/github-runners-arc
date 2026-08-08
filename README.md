@@ -2,13 +2,14 @@
 
 Ephemeral GitHub Actions runners on Proxmox or Hetzner. OpenTofu creates
 machines; Ansible installs k3s; ARC creates one Docker runner pod per job.
+Runner pods use the pinned Ubuntu 24.04 image built by this repository.
 
 ## Use
 
 On a Linux x86_64 workstation, install `aws`, `bash`, `bws`, `curl`, `gh`, `git`,
 `jq`, `just`, `nc`, `openssl`,
 `python3` with venv support (`python3-venv` on Debian/Ubuntu), `rg`,
-`secret-tool`, `ssh`, and `unzip`, then:
+`ssh`, and `unzip`, then:
 
 Add each operator's public key to `config/authorized_keys`. Load a matching
 private key in the SSH agent, then:
@@ -28,6 +29,13 @@ just setup --hetzner
 
 Each setup reconciles infrastructure, runs one job on that provider, then
 checks that runners return to zero.
+
+## Runner image
+
+ARC pulls the runner image anonymously, so its GHCR package must be public.
+Under a new repository owner, run the **Runner image** workflow, make the
+`github-runners-ubuntu-24.04` package public, then copy its published digest to
+`ARC_RUNNER_IMAGE_DIGEST` in `versions.sh` before setup.
 
 ## GitHub App
 
@@ -51,21 +59,14 @@ Use Bitwarden project `github-runners-arc` and machine account
 ```text
 GITHUB_APP_PRIVATE_KEY
 PROXMOX_VE_API_TOKEN
+PROXMOX_WIREGUARD_CONFIG
 HCLOUD_TOKEN
 AWS_ACCESS_KEY_ID
 AWS_SECRET_ACCESS_KEY
 AWS_SSE_CUSTOMER_KEY
 ```
 
-Store the machine token in the workstation keyring:
-
-```bash
-read -rsp 'Bitwarden token: ' BWS_ACCESS_TOKEN
-printf '%s' "$BWS_ACCESS_TOKEN" | secret-tool store \
-  --label='GitHub runners Bitwarden access' \
-  application github-runners-arc key BWS_ACCESS_TOKEN
-unset BWS_ACCESS_TOKEN
-```
+Set the Bitwarden machine token as `BWS_ACCESS_TOKEN` in `.env`.
 
 ## Remote state
 
